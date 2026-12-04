@@ -19,6 +19,9 @@ export type DocTreeNode = {
 
 const DOCS_DIR = path.join(projectRoot, "docs")
 
+// Allowlisted Markdown guides at the project root, listed alongside docs/.
+const ROOT_DOC_FILES = ["README.md", "DEVELOPMENT.md", "DEPLOYMENT.md"]
+
 const FIRST_HEADING_REGEX = /^#\s+(.+)$/m
 const FIRST_PARAGRAPH_REGEX = /^(?!#|<!--|\[)([A-Za-z].{10,})/m
 
@@ -98,12 +101,13 @@ function buildTreeFromDocs(docs: DocListEntry[]): DocTreeNode[] {
 export function buildDocsListPayload(): { docs: DocListEntry[]; tree: DocTreeNode[] } {
   const docs: DocListEntry[] = []
 
-  // README.md at project root
-  const readmePath = path.join(projectRoot, "README.md")
-  if (existsSync(readmePath)) {
-    const content = readFileSync(readmePath, "utf8")
-    const { name, description } = extractTitleAndDescription(content, "README.md")
-    docs.push({ id: "README", name, path: "README.md", description })
+  // Allowlisted Markdown guides at project root
+  for (const file of ROOT_DOC_FILES) {
+    const fullPath = path.join(projectRoot, file)
+    if (!existsSync(fullPath)) continue
+    const content = readFileSync(fullPath, "utf8")
+    const { name, description } = extractTitleAndDescription(content, file)
+    docs.push({ id: file.replace(/\.md$/, ""), name, path: file, description })
   }
 
   // All .md files in docs/ (recursive)
