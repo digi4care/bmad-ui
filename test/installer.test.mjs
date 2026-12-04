@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, execSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,11 +9,11 @@ import { fileURLToPath } from "node:url";
 const projectRoot = fileURLToPath(new URL("../", import.meta.url));
 
 test("npm package includes pnpm workspace policy", () => {
-	const packOutput = execFileSync(
-		"npm",
-		["pack", "--dry-run", "--json", "--ignore-scripts"],
-		{ cwd: projectRoot, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] },
-	);
+	const packOutput = execSync("npm pack --dry-run --json --ignore-scripts", {
+		cwd: projectRoot,
+		encoding: "utf8",
+		stdio: ["ignore", "pipe", "ignore"],
+	});
 	const files = JSON.parse(packOutput)[0].files.map(({ path }) => path);
 
 	assert.ok(files.includes("_bmad-ui/pnpm-workspace.yaml"));
