@@ -4,6 +4,7 @@
   "description": "Install bmad-ui into any bmad project with a single command",
   "type": "module",
   "engines": { "node": ">=18" },
+  "scripts": { "test": "node --test test/installer.test.mjs" },
   "bin": { "bmad-method-ui": "bin/install.mjs" },
   "files": ["bin/", "_bmad-ui/", "!_bmad-ui/agents/", "!_bmad-ui/artifacts/"],
   "keywords": ["bmad", "ui", "installer"],

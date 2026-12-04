@@ -6,8 +6,8 @@
  * for sessions tied to this project and upserts them into agent-sessions.json.
  *
  * Sources:
- *   - Copilot CLI  → ~/.copilot/session-state/<sid>/events.jsonl
- *   - VS Code Chat → ~/Library/Application Support/Code - Insiders/User/workspaceStorage/<hash>/GitHub.copilot-chat/debug-logs/<sid>/main.jsonl
+ *   - Copilot CLI  → COPILOT_SESSION_STATE_DIR or ~/.copilot/session-state
+ *   - VS Code Chat → VSCODE_WORKSPACE_STORAGE_DIR or platform-specific Code/Code - Insiders storage
  *
  * Usage:
  *   node scripts/sync-sessions.mjs           # watch mode (every 5 s)
@@ -16,36 +16,31 @@
 
 import { existsSync, readFileSync, writeFileSync, readdirSync } from "node:fs";
 import { join, dirname } from "node:path";
-import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 import process from "node:process";
+import {
+	getCopilotSessionStateDir,
+	getVSCodeWorkspaceStorageDirs,
+	isProjectWorkspace,
+	resolveAppPaths,
+} from "./session-paths.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
 // ─── Paths ────────────────────────────────────────────────────────────────────
 
-const PROJECT_ROOT = join(__dirname, "..", "..");
-const SESSIONS_FILE = join(
-	PROJECT_ROOT,
-	"_bmad-ui",
-	"agents",
-	"agent-sessions.json",
-);
-const CLI_BASE = join(homedir(), ".copilot", "session-state");
-const VS_CODE_WS_BASE = join(
-	homedir(),
-	"Library",
-	"Application Support",
-	"Code - Insiders",
-	"User",
-	"workspaceStorage",
-);
+const {
+	projectRoot: PROJECT_ROOT,
+	sessionsFile: SESSIONS_FILE,
+	skillsConfigPath: SKILLS_CONFIG_PATH,
+} = resolveAppPaths(__dirname);
+const CLI_BASE = getCopilotSessionStateDir();
+const VS_CODE_WS_BASES = getVSCodeWorkspaceStorageDirs();
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
 const INACTIVE_TIMEOUT_MS = 30 * 60 * 1000; // 30 minutes → session is completed
 const POLL_INTERVAL_MS = 5_000;
-const PROJECT_PATH_FRAGMENT = "/lorenzogm/bmad-ui";
 
 /** Cost multiplier per model family (matches custom instructions). */
 const PREMIUM_MULTIPLIERS = new Map([
@@ -58,16 +53,8 @@ const PREMIUM_MULTIPLIERS = new Map([
 	["gpt-5", 2],
 ]);
 
-const SKILLS_CONFIG_PATH = join(
-	__dirname,
-	"..",
-	"..",
-	"_bmad-ui",
-	"agents",
-	"skills-config.json",
-);
-
 /** Default set of skills that never produce git commits by design. */
+
 const DEFAULT_NON_COMMITTING_SKILLS = [
 	"bmad-code-review",
 	"bmad-sprint-planning",
@@ -192,32 +179,40 @@ function isActive(isoTs) {
 
 // ─── VS Code workspace hash discovery ────────────────────────────────────────
 
-let _cachedWsHash = null;
 
-function findBmadWorkspaceHash() {
-	if (_cachedWsHash) return _cachedWsHash;
-	if (!existsSync(VS_CODE_WS_BASE)) return null;
-	try {
-		for (const hash of readdirSync(VS_CODE_WS_BASE)) {
-			const wsJson = join(VS_CODE_WS_BASE, hash, "workspace.json");
-			if (!existsSync(wsJson)) continue;
+let _cachedWorkspaces = null;
+
+function findBmadWorkspaces() {
+	if (_cachedWorkspaces) return _cachedWorkspaces;
+
+	const workspaces = [];
+	for (const storageBase of VS_CODE_WS_BASES) {
+		if (!existsSync(storageBase)) continue;
+
+		let hashes;
+		try {
+			hashes = readdirSync(storageBase);
+		} catch {
+			continue;
+		}
+
+		for (const hash of hashes) {
+			const workspaceFile = join(storageBase, hash, "workspace.json");
+			if (!existsSync(workspaceFile)) continue;
+
 			try {
-				const { folder } = JSON.parse(readFileSync(wsJson, "utf8"));
-				if (
-					typeof folder === "string" &&
-					folder.includes(PROJECT_PATH_FRAGMENT)
-				) {
-					_cachedWsHash = hash;
-					return hash;
+				const { folder } = JSON.parse(readFileSync(workspaceFile, "utf8"));
+				if (isProjectWorkspace(folder, PROJECT_ROOT)) {
+					workspaces.push({ storageBase, hash });
 				}
 			} catch {
-				// ignore malformed workspace.json
+				// Ignore malformed workspace.json files.
 			}
 		}
-	} catch {
-		// ignore readdir errors
 	}
-	return null;
+
+	_cachedWorkspaces = workspaces;
+	return workspaces;
 }
 
 // ─── Copilot CLI parser ───────────────────────────────────────────────────────
@@ -334,7 +329,7 @@ export function parseCLISessionContent(sessionId, content, nonCommittingSkills) 
 	}
 
 	// Only include sessions for this project
-	if (!cwd || !cwd.includes(PROJECT_PATH_FRAGMENT)) return null;
+	if (!cwd || !isProjectWorkspace(cwd, PROJECT_ROOT)) return null;
 	if (!startDate) return null;
 
 	const status = isActive(lastTs) ? "running" : "completed";
@@ -612,37 +607,35 @@ function syncSessions() {
 		}
 	}
 
-	// ── 2. VS Code sessions ──────────────────────────────────────────────────────
-	const wsHash = findBmadWorkspaceHash();
-	if (wsHash) {
+	for (const { storageBase, hash } of findBmadWorkspaces()) {
 		const debugBase = join(
-			VS_CODE_WS_BASE,
-			wsHash,
+			storageBase,
+			hash,
 			"GitHub.copilot-chat",
 			"debug-logs",
 		);
-		if (existsSync(debugBase)) {
-			let entries;
-			try {
-				entries = readdirSync(debugBase);
-			} catch {
-				entries = [];
-			}
-			for (const sid of entries) {
-				const logPath = join(debugBase, sid, "main.jsonl");
-				if (!existsSync(logPath)) continue;
+		if (!existsSync(debugBase)) continue;
 
-				const prev = existing[sid];
-				if (
-					prev?.tool === "vscode" &&
-					prev?.status === "completed" &&
-					prev?.end_date
-				)
-					continue;
+		let entries;
+		try {
+			entries = readdirSync(debugBase);
+		} catch {
+			continue;
+		}
+		for (const sid of entries) {
+			const logPath = join(debugBase, sid, "main.jsonl");
+			if (!existsSync(logPath)) continue;
 
-				const session = parseVSCodeSession(sid, logPath);
-				if (session) upsert(sid, session);
-			}
+			const prev = existing[sid];
+			if (
+				prev?.tool === "vscode" &&
+				prev?.status === "completed" &&
+				prev?.end_date
+			)
+				continue;
+
+			const session = parseVSCodeSession(sid, logPath);
+			if (session) upsert(sid, session);
 		}
 	}
 
