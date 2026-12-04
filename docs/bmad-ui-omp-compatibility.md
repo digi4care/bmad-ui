@@ -55,7 +55,7 @@ Confirm the existing fork remotes, branch, issue, and PR references before publi
 - Add a runtime boundary for OMP RPC; do not route OMP through a shell-interpolated command string.
 - Launch OMP in the app's project root with the active OMP environment; report a clear error when OMP is unavailable or exits before readiness.
 - Route workflow and stage starts, queued session starts, follow-ups, and aborts through the selected runtime adapter. Preserve all existing UI API and session contracts.
-- Implement follow-up as an RPC `prompt` request for OMP; never write raw user text to the OMP protocol stream. Store the runtime on each session so restarting an inactive session uses its original runtime.
+- Implement follow-up as an RPC `prompt` request for OMP; never write raw user text to the OMP protocol stream. When a turn is active, send it with `streamingBehavior: "followUp"` so OMP queues it rather than rejecting a plain prompt with `session_busy`. Store the runtime on each session so restarting an inactive session uses its original runtime.
 - Send OMP abort requests before bounded process termination. Keep the legacy runner's abort behavior unchanged.
 - Parse and validate newline-delimited frames, correlate command responses, and keep ready/response/control frames out of user-visible logs. Log readable session output; retain stderr as diagnostics.
 - Serialize per-session log writes and drain them before terminal status and analytics are persisted.
@@ -70,8 +70,10 @@ Confirm the existing fork remotes, branch, issue, and PR references before publi
 - Workflows started through the UI, including `run-skill`, `run-stage`, and queued session starts, use the explicitly selected runtime.
 - OMP follow-up reaches the same session through RPC; inactive-session follow-up does not switch runtimes. Abort requests OMP cancellation and completes cleanup with a bounded fallback.
 - OMP readiness, malformed or oversized frames, command errors and timeouts, early child exit, abort, and cleanup have deterministic behavior covered by fake-process tests.
+- OMP follow-up during active streaming is queued using `streamingBehavior: "followUp"` and delivered to the same session; tests cover this case and verify that a plain active-turn `prompt` is never sent.
 - RPC control frames never appear in user-visible session logs. Log writes preserve order and are drained before terminal state is reported.
-- Terminal finalization is idempotent: the first terminal outcome wins, and late events cannot change persisted status or duplicate analytics.
+- Terminal finalization is idempotent: the first terminal outcome wins, and late events cannot change persisted status or duplicate analytics. Treat `prompt_result` as completion of that prompt, not necessarily settlement of the session. If `sessionSettled` is false, keep the process and event stream alive until `session_settled`; do not finalize or recycle the runtime before then.
+- A `prompt_result` with `sessionSettled: false` does not finalize the session; background work and any resulting turns remain observable through `session_settled` before cleanup and terminal persistence.
 - Session liveness, input capability, duplicate/conflict checks, zombie detection, and cleanup work for both OMP and legacy sessions.
 - Analytics record the correct runtime, terminal status, timestamps, error/exit information, user messages, and only usage/model values actually available from OMP.
 - OMP mode does not automatically commit, merge, push, or remove user project work; the current runner's behavior remains unchanged.
