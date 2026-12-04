@@ -96,6 +96,22 @@ Also run focused tests for each OMP route, RPC framing and response correlation,
 
 The `.github/pull_request_template.md` requires the related issue, change type, testing evidence, and checklist. Mark each checkbox only when its condition is satisfied. Listing a check in this brief does not mean it has been run for the future PR.
 
+## Profile release compatibility metadata
+
+The profile release manager discovers bmad-ui versions from GitHub Releases and
+offers only stable tags whose release notes contain a machine-readable line:
+
+```text
+OMP-Compatible: >=19.4.3 <20.0.0
+```
+
+The lower bound is inclusive and the upper bound exclusive. Publish this line
+only for a tag whose OMP RPC implementation and compatibility checks have
+passed; do not add it to older tags retroactively. This is release metadata
+only: profile install/update/remove behavior remains in the separate OMP
+profile repository. The current `v0.2.1` release has no such declaration and is
+therefore not offered as an OMP-compatible update.
+
 ## Publication context
 
 The user reports an existing upstream OMP-related issue and PR from April; exact URLs and IDs were not supplied here. A read-only inventory on 2026-12-04 of the upstream repository declared in `package.json` returned issue #3 and PRs #1/#2 with unrelated titles. The inventory may not include the April proposal; search broader terms and verify the user's reference before filing.
