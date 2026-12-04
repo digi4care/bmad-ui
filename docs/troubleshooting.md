@@ -2,7 +2,7 @@
 
 This guide covers common setup and pipeline failures across four categories: local runtime, CI validation, secrets, and deployment.
 
-For local development environment setup issues (Biome, TypeScript aliases, pnpm, port conflicts), see [Development Guide](development-guide-bmad-ui.md#troubleshooting). This file covers those briefly and expands on CI, secrets, and deployment failures.
+For local development environment setup issues (Biome, TypeScript aliases, pnpm, port conflicts), see [DEVELOPMENT.md](../DEVELOPMENT.md#troubleshooting). This file covers those briefly and expands on CI, secrets, and deployment failures.
 
 ---
 
@@ -173,6 +173,8 @@ pnpm run check   # runs lint → types → tests → build; stops on first failu
 
 The deployment pipeline uses [dotenvx](https://dotenvx.com) to decrypt `.env`. Secrets required in CI are stored as GitHub repository secrets: `DOTENV_PRIVATE_KEY` and `TERRAFORM_STATE_ENCRYPT_KEY`.
 
+> **Note:** the encrypted `.env` file is no longer tracked in this repository. Deployments are blocked until the secrets migration described in [DEPLOYMENT.md](../DEPLOYMENT.md) is completed; the dotenvx-related entries below apply to the legacy model.
+
 Contributors running the app locally **do not need any secrets** — the app runs fully without them.
 
 ### `DOTENV_PRIVATE_KEY` not set in CI
@@ -235,7 +237,7 @@ Deploy workflow flow: `check-changes` → `infra-deploy` (Terraform) → `deploy
 2. If the project doesn't exist yet, run the `infra-deploy` job first (Terraform creates the Vercel project)
 3. To force both jobs to run: GitHub Actions → `deploy.yml` → Run workflow (workflow_dispatch)
 **Evidence to collect (if unresolved):**
-- GitHub Actions workflow run URL (`https://github.com/lorenzogm/bmad-ui/actions/runs/<run-id>`)
+- GitHub Actions workflow run URL (`https://github.com/digi4care/bmad-ui/actions/runs/<run-id>`)
 - The failing job name and step name
 - Full step log output (click the step to expand in GitHub UI)
 
@@ -262,7 +264,7 @@ Deploy workflow flow: `check-changes` → `infra-deploy` (Terraform) → `deploy
 **Resolution:**
 1. Verify `TERRAFORM_STATE_ENCRYPT_KEY` in GitHub Secrets matches the key used to originally encrypt the state
 2. If the key was rotated: re-encrypt the state with the new key, or start fresh with `terraform import` to reconstruct state
-3. See [docs/deployment-guide.md](deployment-guide.md) for the Terraform state management details
+3. See [docs/secret-rotation.md](secret-rotation.md) for the Terraform state re-encryption procedure
 **Evidence to collect (if unresolved):**
 - Full Terraform error from CI step log
 - Whether the `terraform-state` branch exists and has a `.tfstate.enc` file: `git ls-remote origin terraform-state`
@@ -303,7 +305,7 @@ Before opening a GitHub issue, collect this evidence to help maintainers diagnos
 
 ### For CI/deployment failures
 
-- [ ] **GitHub Actions workflow run URL** — `https://github.com/lorenzogm/bmad-ui/actions/runs/<run-id>`
+- [ ] **GitHub Actions workflow run URL** — `https://github.com/digi4care/bmad-ui/actions/runs/<run-id>`
 - [ ] **Failing job and step name** — e.g., "CI / Build" or "deploy / infra-deploy / Terraform apply"
 - [ ] **Full step log** — expand the failing step in GitHub UI and copy the complete output
 - [ ] **Branch and commit SHA** — `git log --oneline -1`
@@ -322,7 +324,7 @@ Before opening a GitHub issue, collect this evidence to help maintainers diagnos
 
 ### Opening the issue
 
-1. Check [existing issues](https://github.com/lorenzogm/bmad-ui/issues) first
+1. Check [existing issues](https://github.com/digi4care/bmad-ui/issues) first
 2. Use the **bug report** issue template
 3. Include all evidence collected above
 4. Label the issue appropriately (`bug`, `ci`, `deployment`, `docs`, etc.)

@@ -1,171 +1,32 @@
-# Secrets Workflow — dotenvx
+# Secrets Workflow
 
-This guide covers the encrypted secrets workflow for bmad-ui maintainers. It explains the encryption model, what gets committed, and how to manage secrets locally and in CI.
+This page summarizes how secrets are handled in bmad-ui and points to the authoritative guides. It intentionally does not duplicate setup or rotation steps — those live in the root guides.
 
----
+## Current Model
 
-## Overview
+Secrets are stored as **direct GitHub Actions repository secrets** and consumed by the workflows in `.github/workflows/`. No secrets are stored in the repository, and no `.env` decryption takes place in CI.
 
-bmad-ui uses [dotenvx](https://dotenvx.com) to store secrets encrypted at rest inside `.env`. The encrypted file is safe to commit to the repository. The private decryption key is **never committed**.
+- **Local development needs no secrets.** All app commands work immediately after `pnpm install` — see [DEVELOPMENT.md](../DEVELOPMENT.md).
+- **Deployments and npm publishes require maintainer-held secrets.** The exact secret names (`VERCEL_TOKEN`, `VERCEL_ORG_ID`, `TERRAFORM_STATE_ENCRYPT_KEY`, `NPM_ACCESS_TOKEN`) and where to add them are listed in [DEPLOYMENT.md](../DEPLOYMENT.md). Secret values are not configured or verified yet — a maintainer must add them before a Vercel deployment or an npm publish can succeed.
+- **Rotating a secret** is covered by the [Secret Rotation Runbook](./secret-rotation.md).
 
-```
-.env (committed — encrypted values, safe to commit)
-├── DOTENV_PUBLIC_KEY="03bbdc..."   ← public key, safe to commit
-└── VERCEL_TOKEN="encrypted:BIHc..."  ← encrypted with public key
+## Rules for Everyone
 
-.env.keys (NEVER committed — in .gitignore)
-└── DOTENV_PRIVATE_KEY="d7ad2d..."   ← decrypts all keys
-```
+- Do **not** commit secret values — not in `.env`, `.env.local`, or any tracked file.
+- Never print secret values to workflow logs; GitHub masks registered secrets as `***`.
 
-**Local usage**: dotenvx reads `.env.keys` automatically from disk.  
-**CI usage**: `DOTENV_PRIVATE_KEY` env var is set from a GitHub Secret; dotenvx uses it instead of `.env.keys`.
+## Legacy: dotenvx-encrypted `.env` (historical)
 
----
+> **Historical reference only — no longer current.** The procedures below describe the previous secrets model and must not be followed today.
 
-## Prerequisites
+bmad-ui previously stored secrets encrypted at rest in a tracked `.env` file using [dotenvx](https://dotenvx.com): values were committed as ciphertext, the public key (`DOTENV_PUBLIC_KEY`) was committed alongside them, and the private key (`DOTENV_PRIVATE_KEY`) lived in a gitignored `.env.keys` file locally and as a GitHub Secret in CI. Maintainers ran commands via `dotenvx run -- <command>`, added secrets with `dotenvx set KEY "value"`, and committed the re-encrypted `.env`. CI workflows decrypted `.env` by passing `DOTENV_PRIVATE_KEY` from GitHub Secrets.
 
-Install dotenvx (one-time, system-wide):
-
-```bash
-npm install -g @dotenvx/dotenvx   # via npm
-# or
-brew install dotenvx              # via Homebrew
-```
-
-Verify:
-
-```bash
-dotenvx --version   # should be 1.61.0 or higher
-```
-
----
-
-## Local Usage
-
-### Running commands with decrypted secrets
-
-Prefix any command with `dotenvx run --` to inject decrypted environment variables:
-
-```bash
-dotenvx run -- pnpm dev
-dotenvx run -- terraform plan
-dotenvx run -- terraform apply
-```
-
-### Reading a specific value
-
-```bash
-dotenvx run -- env | grep VERCEL_TOKEN
-```
-
-### Verifying decryption works
-
-```bash
-dotenvx run -- sh -c 'test -n "$VERCEL_TOKEN" && echo "VERCEL_TOKEN is available"'
-```
-
-If decryption succeeds, the command confirms the secret is available without printing its plaintext.
-
----
-
-## Secrets Inventory
-
-Current secrets stored encrypted in `.env`:
-
-| Key | Purpose |
-|-----|---------|
-| `DOTENV_PUBLIC_KEY` | dotenvx public key for this repo (auto-managed) |
-| `TF_VAR_GH_PAT_TOKEN` | GitHub PAT for Terraform GitHub provider |
-| `TF_VAR_GITHUB_OWNER` | GitHub org/user for Terraform |
-| `TERRAFORM_STATE_ENCRYPT_KEY` | AES key for encrypting Terraform state |
-| `VERCEL_ORG_ID` | Vercel organization ID |
-| `VERCEL_TOKEN` | Vercel API token |
-
-Also stored as plain GitHub Secrets (not in `.env`, needed before dotenvx runs):
-
-| Secret | Purpose |
-|--------|---------|
-| `DOTENV_PRIVATE_KEY` | Decrypts `.env` in CI |
-| `TERRAFORM_STATE_ENCRYPT_KEY` | Needed before dotenvx runs in Terraform steps |
-
----
-
-## Adding a New Secret
-
-```bash
-dotenvx set KEY "value"
-```
-
-This command:
-1. Encrypts `value` using the repository public key
-2. Writes the encrypted value to `.env`
-3. Leaves `.env.keys` unchanged
-
-Commit the updated `.env` file — the new secret is safe to commit because it is encrypted.
-
----
-
-## Rotating a Secret
-
-1. Update the secret locally:
-   ```bash
-   dotenvx set KEY "new-value"
-   ```
-2. Commit the updated `.env`
-3. If the secret is also stored as a GitHub Secret (e.g. `VERCEL_TOKEN`), update it in:
-   **Repository → Settings → Secrets and variables → Actions**
-
----
-
-## CI Usage
-
-GitHub Actions workflows decrypt secrets by passing the private key as an environment variable:
-
-```yaml
-- name: Deploy
-  env:
-    DOTENV_PRIVATE_KEY: ${{ secrets.DOTENV_PRIVATE_KEY }}
-  run: |
-    pnpm dlx @dotenvx/dotenvx run -- sh -c 'terraform apply -auto-approve'
-```
-
-dotenvx detects `DOTENV_PRIVATE_KEY` in the environment and uses it to decrypt `.env` without needing `.env.keys` on disk.
-
-The `DOTENV_PRIVATE_KEY` GitHub Secret must match the private key originally used to encrypt the `.env` file.
-
----
-
-## What Gets Committed vs. Never Committed
-
-| File | Committed? | Why |
-|------|-----------|-----|
-| `.env` | ✅ Yes | Contains only encrypted values; safe to commit |
-| `.env.keys` | ❌ No | Contains the private decryption key; gitignored |
-| `.env.local` | ❌ No | Plaintext; gitignored |
-| `.env.*.local` | ❌ No | Plaintext; gitignored |
-| `.env.production` | ❌ No | Plaintext; gitignored |
-| `.env.development` | ❌ No | Plaintext; gitignored |
-
----
-
-## Initial Setup (New Maintainer Onboarding)
-
-To work with secrets locally as a maintainer:
-
-1. Install dotenvx (see [Prerequisites](#prerequisites))
-2. Obtain `.env.keys` from a current maintainer (or from your password manager)
-3. Place `.env.keys` at the repository root — it is gitignored and will not be committed
-4. Verify setup:
-   ```bash
-   dotenvx run -- env | grep VERCEL_TOKEN
-   ```
-
----
+That `.env` file is no longer tracked in this repository, the workflows no longer reference `DOTENV_PRIVATE_KEY`, and the secrets it held (`TF_VAR_GH_PAT_TOKEN`, `TF_VAR_GITHUB_OWNER`, and the others) have been replaced by the direct GitHub Actions secrets listed in [DEPLOYMENT.md](../DEPLOYMENT.md). The historical file contents remain available in git history.
 
 ## References
 
-- [dotenvx documentation](https://dotenvx.com/docs)
-- [`.env`](../.env) — encrypted secrets file (safe to inspect)
-- [`.gitignore`](../.gitignore) — exclusion rules for secret files
-- [`.github/workflows/deploy.yml`](../.github/workflows/deploy.yml) — CI dotenvx pattern
-- [architecture.md](../_bmad-output/planning-artifacts/architecture.md) — NFR5, NFR6 security controls
+- [DEPLOYMENT.md](../DEPLOYMENT.md) — required secrets, deployment targets, and the release flow
+- [DEVELOPMENT.md](../DEVELOPMENT.md) — local development (no secrets required)
+- [docs/secret-rotation.md](./secret-rotation.md) — secret rotation runbook
+- [`.github/workflows/deploy.yml`](../.github/workflows/deploy.yml) — deployment pipeline
+- [`.github/workflows/publish.yml`](../.github/workflows/publish.yml) — release-triggered npm publish pipeline

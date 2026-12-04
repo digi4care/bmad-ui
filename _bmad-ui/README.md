@@ -1,4 +1,4 @@
-# BMAD UI
+# BMAD UI (app)
 
 UI for monitoring BMAD multi-agent workflows, sprint progress, and AI agent sessions.
 
@@ -15,29 +15,12 @@ UI for monitoring BMAD multi-agent workflows, sprint progress, and AI agent sess
 - `POST /api/orchestrator/run` starts agent runner
 - `POST /api/orchestrator/stop` stops agent runner process
 
-## Run
-
-```bash
-cd _bmad-ui && npm run dev
-```
-
-Open the printed local URL in your browser.
-
 ## Development
 
+See the root [Development Guide](../DEVELOPMENT.md) for setup, app commands, quality checks, testing, and dependency updates. In short:
+
 ```bash
-# Install dependencies
 cd _bmad-ui
 pnpm install
-
-# Run all quality checks (lint + types + tests + build)
-pnpm check
-
-# Individual checks
-pnpm check:lint    # Biome linter + formatter
-pnpm check:types   # TypeScript type-check only
-pnpm check:tests   # Vitest (passes with no tests)
-pnpm build         # Production build
+pnpm dev
 ```
-
-Run `pnpm check` before every commit. CI enforces the same set of checks.

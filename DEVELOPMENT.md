@@ -1,0 +1,117 @@
+# Development Guide
+
+This guide covers local development for BMAD UI. No secrets or environment variables are required — the full app runs immediately after install. For deployment, see [DEPLOYMENT.md](DEPLOYMENT.md).
+
+## Prerequisites
+
+- **Node.js 24+** — see `_bmad-ui/.nvmrc` and the `engines` field in `_bmad-ui/package.json`
+- **pnpm 10+** — install with `npm install -g pnpm` or `corepack enable && corepack prepare pnpm@latest --activate`
+
+Tool and dependency versions are defined in `_bmad-ui/package.json` and locked in `_bmad-ui/pnpm-lock.yaml`. They are intentionally not duplicated in this document — the package metadata is the single source of truth.
+
+## Setup
+
+```bash
+cd _bmad-ui
+pnpm install
+```
+
+## Run the App
+
+```bash
+pnpm dev
+```
+
+Open `http://localhost:5173` — you should see the BMAD UI dashboard. If the port is busy, Vite automatically tries the next free port; check the terminal output for the actual URL.
+
+## App Commands
+
+All commands run from `_bmad-ui`:
+
+| Command | Purpose |
+|---|---|
+| `pnpm dev` | Start the Vite dev server |
+| `pnpm build` | Type-check and production build |
+| `pnpm preview` | Preview the production build locally |
+| `pnpm run check` | Full quality gate: lint + types + tests + build |
+| `pnpm run check:lint` | Biome linting and formatting checks |
+| `pnpm run check:types` | TypeScript type check |
+| `pnpm run check:tests` | Vitest unit tests |
+| `pnpm run check:e2e` | Playwright end-to-end tests |
+
+## Quality Checks
+
+Run the full gate before every commit:
+
+```bash
+pnpm run check
+```
+
+CI enforces the same checks. Code style conventions:
+
+- Use `@/*` path aliases for imports
+- Use `Number.isNaN()`, `Number.parseInt()`, `Number.parseFloat()`
+- Centralize shared types in `src/types.ts`
+- Use named exports only
+- Use TanStack Query for data fetching (no `useEffect` for async operations)
+
+## Testing
+
+- Unit tests run with Vitest via `pnpm run check:tests` (passes when no test files exist).
+- End-to-end tests run with Playwright via `pnpm run check:e2e`.
+
+## Updating Dependencies
+
+[`npm-check-updates`](https://github.com/raineorshine/npm-check-updates) (NCU) is the only supported route for updating npm/pnpm dependencies in this repository. Do not bump dependency versions by hand-editing `package.json` or with other update tools.
+
+From `_bmad-ui`:
+
+```bash
+# Preview available updates (3-day cooldown on freshly published versions)
+ncu --cooldown 3d
+
+# Apply the updates to package.json
+ncu -u --cooldown 3d
+
+# Reinstall to update the lockfile
+pnpm install
+
+# Verify everything still passes
+pnpm run check
+```
+
+> **Configured:** pnpm enforces a minimum release age of 4320 minutes (3 days) via `minimumReleaseAge: 4320` in `_bmad-ui/pnpm-workspace.yaml`, so dependency versions younger than 3 days are not installed. The `--cooldown 3d` flag on NCU applies the same freshness floor when previewing and applying updates.
+
+## VS Code Setup (Recommended)
+
+1. Open the repository root in VS Code
+2. When prompted, click **Install All** to install recommended extensions (`.vscode/extensions.json`)
+3. Ensure the Biome extension is active — it provides inline lint errors and format-on-save
+
+If not prompted, run **Extensions: Show Recommended Extensions** from the Command Palette (`Cmd+Shift+P`).
+
+## Troubleshooting
+
+### `pnpm` command not found
+
+Install pnpm: `npm install -g pnpm` or `corepack enable && corepack prepare pnpm@latest --activate`.
+
+### `pnpm install` or `pnpm dev` fails from the repo root
+
+`package.json` and `pnpm-lock.yaml` live in `_bmad-ui/`, not at the repository root. Run `cd _bmad-ui` first.
+
+### Dev server port conflict
+
+The default port is 5173. If occupied, Vite tries 5174, 5175, etc. — check the terminal output for the actual URL.
+
+### Biome not formatting on save
+
+Confirm the `biomejs.biome` extension is installed and active, and check the status bar for the active formatter. Run `pnpm run check:lint` in the terminal to see all Biome issues.
+
+### TypeScript path aliases not resolving in editor
+
+Ensure `.vscode/settings.json` contains `"typescript.tsdk": "_bmad-ui/node_modules/typescript/lib"`, then run **TypeScript: Restart TS Server** from the Command Palette.
+
+### CI, secrets, and deployment issues
+
+See [docs/troubleshooting.md](docs/troubleshooting.md) for the full matrix of CI validation, secrets, and deployment failures with symptoms, causes, and resolution steps.

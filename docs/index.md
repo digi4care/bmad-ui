@@ -1,9 +1,9 @@
 # Project Documentation Index
 
 ## Project Overview
-- Type: multi-part with 2 parts
+- Type: single-part web application
 - Primary Language: TypeScript/JavaScript
-- Architecture: dashboard UI + orchestration script engine
+- Architecture: dashboard UI with dev-server API endpoints
 
 ## Quick Reference
 
@@ -13,23 +13,21 @@
 - Root: _bmad-ui
 - Entry point: _bmad-ui/src/main.tsx
 
-### bmad-orchestrator
-- Type: cli
-- Tech stack: Node.js ES modules
-- Root: _bmad-ui/bmad-orchestrator
-- Entry point: _bmad-ui/bmad-orchestrator/orchestrator.mjs
+## Root Guides
+- [Development Guide](../DEVELOPMENT.md) — local setup, app commands, quality checks, and dependency updates
+- [Deployment Guide](../DEPLOYMENT.md) — deployment options and secrets migration status
 
 ## Generated Documentation
 - [Project Overview](./project-overview.md)
 - [Source Tree Analysis](./source-tree-analysis.md)
 - [Architecture - bmad-ui](./architecture-bmad-ui.md)
-- [Architecture - bmad-orchestrator](./architecture-bmad-orchestrator.md)
+- [Architecture - bmad-orchestrator](./architecture-bmad-orchestrator.md) (historical — orchestrator no longer in the tree)
 - [API Contracts - bmad-ui](./api-contracts-bmad-ui.md)
 - [Data Models - bmad-ui](./data-models-bmad-ui.md)
 - [Component Inventory - bmad-ui](./component-inventory-bmad-ui.md)
-- [Development Guide - bmad-ui](./development-guide-bmad-ui.md)
-- [Development Guide - bmad-orchestrator](./development-guide-bmad-orchestrator.md)
-- [Deployment Guide](./deployment-guide.md)
+- [Development Guide - bmad-ui](./development-guide-bmad-ui.md) (moved to [../DEVELOPMENT.md](../DEVELOPMENT.md))
+- [Development Guide - bmad-orchestrator](./development-guide-bmad-orchestrator.md) (historical — orchestrator no longer in the tree)
+- [Deployment Guide](./deployment-guide.md) (moved to [../DEPLOYMENT.md](../DEPLOYMENT.md))
 - [Integration Architecture](./integration-architecture.md)
 - [Project Parts Metadata](./project-parts.json)
 
@@ -39,7 +37,6 @@
 
 ## Existing Documentation
 - [BMAD UI README](../_bmad-ui/README.md)
-- [BMAD Orchestrator README](../_bmad-ui/bmad-orchestrator/README.md)
 
 ## Getting Started
 1. Start with project-overview.md for context.
