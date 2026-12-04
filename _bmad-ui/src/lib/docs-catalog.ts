@@ -40,12 +40,18 @@ export function resolveDocLinkHref(
   const targetMatch = /^([^?#]*)([?#][\s\S]*)?$/.exec(href)
   const target = targetMatch?.[1] ?? ""
   const suffix = targetMatch?.[2] ?? ""
-  if (!target.toLowerCase().endsWith(".md")) return null
+  let decodedTarget: string
+  try {
+    decodedTarget = decodeURIComponent(target)
+  } catch {
+    return null
+  }
+  if (!decodedTarget.toLowerCase().endsWith(".md")) return null
 
-  // Resolve the target against the directory of the current doc.
+  // Resolve decoded path segments against the directory of the current doc.
   const baseDir = docPath.includes("/") ? docPath.slice(0, docPath.lastIndexOf("/")) : ""
   const segments = baseDir ? baseDir.split("/") : []
-  for (const segment of target.split("/")) {
+  for (const segment of decodedTarget.split("/")) {
     if (segment === "" || segment === ".") continue
     if (segment === "..") {
       if (segments.length === 0) return null

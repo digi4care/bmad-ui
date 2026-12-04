@@ -42,7 +42,8 @@ const DOCS_BY_ID = {
         (_, index) => `Paragraph ${index + 1} above the target heading.`
       ),
       "## Deployment Failures",
-      "Deployment diagnostics.",
+      "## use_client",
+      "Troubleshooting for use_client.",
     ].join("\n\n"),
   },
 }
@@ -104,4 +105,8 @@ test("relative guide links map safely and cross-document fragments scroll to the
   await expect(
     page.locator(".doc-prose").getByRole("heading", { name: "Troubleshooting Guide" })
   ).toBeVisible()
+  await page.goto("/docs/docs--troubleshooting#use_client")
+  const underscoreHeading = page.locator(".doc-prose").getByRole("heading", { name: "use_client" })
+  await expect(underscoreHeading).toBeInViewport()
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(0)
 })
