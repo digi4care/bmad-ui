@@ -4,8 +4,8 @@ This guide covers local development for BMAD UI. No secrets or environment varia
 
 ## Prerequisites
 
-- **Node.js 24+** — see `_bmad-ui/.nvmrc` and the `engines` field in `_bmad-ui/package.json`
-- **pnpm 10+** — install with `npm install -g pnpm` or `corepack enable && corepack prepare pnpm@latest --activate`
+- **Node.js 24.x or 26+** — see `_bmad-ui/.nvmrc` and the `engines` field in `_bmad-ui/package.json`
+- **pnpm 12.26.0** — pinned by `_bmad-ui/package.json`; enable Corepack with `corepack enable`
 
 The repository root has a `package.json` for the published installer package. The app's own `package.json` and `pnpm-lock.yaml` are in `_bmad-ui/`; app commands and dependency management run there.
 
@@ -66,7 +66,7 @@ CI enforces the same checks. Code style conventions:
 ## Testing
 
 - Unit tests run with Vitest via `pnpm run check:tests` (passes when no test files exist).
-- End-to-end tests run with Playwright via `pnpm run check:e2e`. After installing dependencies, install the required browser binaries with `pnpm exec playwright install` before running this command.
+- End-to-end tests run with Playwright via `pnpm run check:e2e`. After installing dependencies, install Chromium with `pnpm exec playwright install chromium` before running this command.
 
 ## Updating Dependencies
 

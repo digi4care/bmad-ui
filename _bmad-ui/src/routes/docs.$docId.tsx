@@ -1,8 +1,8 @@
-import { useEffect } from "react"
 import { useQuery } from "@tanstack/react-query"
 import { createRoute, Link, useParams } from "@tanstack/react-router"
 import { marked, Renderer } from "marked"
-import type { DocsListResponse, DocDetailResponse } from "../lib/docs-catalog"
+import { useEffect } from "react"
+import type { DocDetailResponse, DocsListResponse } from "../lib/docs-catalog"
 import { resolveDocLinkHref } from "../lib/docs-catalog"
 import { PageSkeleton, QueryErrorState } from "../lib/loading-states"
 import { apiUrl } from "../lib/mode"
@@ -31,9 +31,7 @@ function createDocsRenderer(docPath: string, catalogPaths: readonly string[]): R
     const count = headingIds.get(slug) ?? 0
     headingIds.set(slug, count + 1)
     const id = count === 0 ? slug : `${slug}-${count}`
-    return defaultHeading
-      .call(this, token)
-      .replace(/^<h(\d)(?=[ >])/, `<h$1 id="${id}"`)
+    return defaultHeading.call(this, token).replace(/^<h(\d)(?=[ >])/, `<h$1 id="${id}"`)
   }
   return renderer
 }
@@ -41,7 +39,12 @@ function createDocsRenderer(docPath: string, catalogPaths: readonly string[]): R
 function DocDetailPage() {
   const { docId } = useParams({ from: "/docs/$docId" as const })
 
-  const { data: catalog } = useQuery<DocsListResponse>({
+  const {
+    data: catalog,
+    isLoading: isCatalogLoading,
+    error: catalogError,
+    refetch: refetchCatalog,
+  } = useQuery<DocsListResponse>({
     queryKey: ["docs-list"],
     queryFn: async () => {
       const response = await fetch(apiUrl("/api/docs"))
@@ -61,13 +64,13 @@ function DocDetailPage() {
     },
   })
 
+  const docPath = data?.doc.path
   useEffect(() => {
-    if (!data?.content || !window.location.hash) return
+    if (!catalog || !docPath || !data?.content || !window.location.hash) return
     const id = decodeURIComponent(window.location.hash.slice(1))
     document.getElementById(id)?.scrollIntoView()
-  }, [docId, data?.content])
-
-  if (isLoading) {
+  }, [catalog, docPath, data?.content])
+  if (isLoading || isCatalogLoading) {
     return <PageSkeleton />
   }
 
@@ -90,6 +93,12 @@ function DocDetailPage() {
     }
     return <QueryErrorState message={String(error)} onRetry={refetch} />
   }
+  if (catalogError) {
+    return <QueryErrorState message={String(catalogError)} onRetry={refetchCatalog} />
+  }
+  if (!catalog) {
+    return <PageSkeleton />
+  }
 
   const doc = data?.doc
   const htmlContent = data?.content
@@ -97,12 +106,11 @@ function DocDetailPage() {
         marked.parse(data.content, {
           renderer: createDocsRenderer(
             doc?.path ?? "",
-            catalog?.docs.map((catalogDoc) => catalogDoc.path) ?? [],
+            catalog.docs.map((catalogDoc) => catalogDoc.path)
           ),
-        }),
+        })
       )
     : ""
-
 
   return (
     <main className="screen">

@@ -32,7 +32,7 @@ const EXTERNAL_SCHEME_REGEX = /^[a-zA-Z][a-zA-Z0-9+.-]*:/
 export function resolveDocLinkHref(
   docPath: string,
   href: string,
-  catalogPaths: readonly string[] = [],
+  catalogPaths: readonly string[] = []
 ): string | null {
   if (!href || href.startsWith("#") || href.startsWith("/")) return null
   if (EXTERNAL_SCHEME_REGEX.test(href)) return null

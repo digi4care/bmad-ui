@@ -4,3 +4,24 @@ allowBuilds:
 # Supply-chain policy: only install package versions published at least
 # 4320 minutes (3 days) ago. NCU stays the only dependency update path.
 minimumReleaseAge: 4320
+# Exact versions already merged in main before this 3-day policy was added.
+# Future releases remain subject to the 4320-minute maturity window.
+minimumReleaseAgeExclude:
+  - '@biomejs/biome@2.6.10'
+  - '@biomejs/cli-android-arm64@2.6.10'
+  - '@biomejs/cli-android-x64@2.6.10'
+  - '@biomejs/cli-darwin-arm64@2.6.10'
+  - '@biomejs/cli-darwin-x64@2.6.10'
+  - '@biomejs/cli-linux-arm64-musl@2.6.10'
+  - '@biomejs/cli-linux-arm64@2.6.10'
+  - '@biomejs/cli-linux-x64-musl@2.6.10'
+  - '@biomejs/cli-linux-x64@2.6.10'
+  - '@biomejs/cli-win32-arm64@2.6.10'
+  - '@biomejs/cli-win32-x64@2.6.10'
+  - '@internationalized/number@3.6.10'
+  - '@tanstack/solid-virtual@3.13.59'
+  - '@tanstack/virtual-core@3.19.17'
+  - '@vitejs/plugin-react@6.3.1'
+  - 'seroval-plugins@1.8.1'
+  - 'seroval@1.8.5'
+  - 'vite@8.4.1'

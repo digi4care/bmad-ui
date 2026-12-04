@@ -37,7 +37,10 @@ const DOCS_BY_ID = {
     },
     content: [
       "# Troubleshooting Guide",
-      ...Array.from({ length: 25 }, (_, index) => `Paragraph ${index + 1} above the target heading.`),
+      ...Array.from(
+        { length: 25 },
+        (_, index) => `Paragraph ${index + 1} above the target heading.`
+      ),
       "## Deployment Failures",
       "Deployment diagnostics.",
     ].join("\n\n"),
@@ -72,35 +75,33 @@ test("relative guide links map safely and cross-document fragments scroll to the
 
   await expect(page.getByRole("link", { name: "External guide" })).toHaveAttribute(
     "href",
-    "https://example.com/guide",
+    "https://example.com/guide"
   )
-  await expect(page.getByRole("link", { name: "Setup section" })).toHaveAttribute(
-    "href",
-    "#setup",
-  )
+  await expect(page.getByRole("link", { name: "Setup section" })).toHaveAttribute("href", "#setup")
   await expect(page.getByRole("link", { name: "Project contributions" })).toHaveAttribute(
     "href",
-    "https://github.com/digi4care/bmad-ui/blob/main/.github/CONTRIBUTING.md",
+    "https://github.com/digi4care/bmad-ui/blob/main/.github/CONTRIBUTING.md"
   )
 
   await page.getByRole("link", { name: "Deployment guide" }).click()
   await expect(page).toHaveURL(/\/docs\/DEPLOYMENT$/)
-  await expect(page.locator(".doc-prose").getByRole("heading", { name: "Deployment Guide" })).toBeVisible()
+  await expect(
+    page.locator(".doc-prose").getByRole("heading", { name: "Deployment Guide" })
+  ).toBeVisible()
 
   await page.goto("/docs/DEVELOPMENT")
   await page.getByRole("link", { name: "Deployment failures" }).click()
   await expect(page).toHaveURL(/\/docs\/docs--troubleshooting#deployment-failures$/)
-  const targetHeading = page.locator(".doc-prose").getByRole("heading", { name: "Deployment Failures" })
+  const targetHeading = page
+    .locator(".doc-prose")
+    .getByRole("heading", { name: "Deployment Failures" })
   await expect(targetHeading).toBeInViewport()
-  await expect
-    .poll(() => page.evaluate(() => window.scrollY))
-    .toBeGreaterThan(0)
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(0)
 
   await page.goto("/docs/DEVELOPMENT")
   await page.getByRole("link", { name: "Troubleshooting guide" }).click()
   await expect(page).toHaveURL(/\/docs\/docs--troubleshooting$/)
   await expect(
-    page.locator(".doc-prose").getByRole("heading", { name: "Troubleshooting Guide" }),
+    page.locator(".doc-prose").getByRole("heading", { name: "Troubleshooting Guide" })
   ).toBeVisible()
 })
-
