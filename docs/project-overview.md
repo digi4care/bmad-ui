@@ -2,15 +2,13 @@
 
 ## Project
 - Name: bmad-ui
-- Repository Type: multi-part monorepo
+- Repository Type: single-part web application
 - Primary Language: TypeScript/JavaScript
 - Documentation Scan Mode: initial_scan
 - Scan Level: exhaustive
 
 ## Executive Summary
-This repository hosts BMAD orchestration tooling and a dashboard UI used to monitor and operate story workflows. The codebase is split into two primary parts:
-- A web UI at _bmad-ui (React + Vite + TanStack Router)
-- A Node.js orchestration utility at _bmad-ui/bmad-orchestrator (script-driven workflow runner)
+This repository hosts a dashboard UI used to monitor and operate BMAD story workflows. The codebase centers on the web UI at _bmad-ui (React + Vite + TanStack Router), which triggers orchestration actions through dev-server API endpoints. An earlier Node.js orchestration utility at _bmad-ui/bmad-orchestrator is no longer part of the tree; the orchestrator documentation in docs/ is kept as historical reference.
 
 ## Parts
 
@@ -20,16 +18,9 @@ This repository hosts BMAD orchestration tooling and a dashboard UI used to moni
 - Stack: React 19, TypeScript, Vite 7, TanStack Router
 - Responsibility: Visualize sprint/runtime state and trigger orchestration actions via API endpoints.
 
-### bmad-orchestrator
-- Path: _bmad-ui/bmad-orchestrator
-- Classification: cli
-- Stack: Node.js (ES modules)
-- Responsibility: Execute BMAD stage orchestration, write runtime telemetry, and manage session workflows.
-
 ## Key Entry Points
 - Web app bootstrap: _bmad-ui/src/main.tsx
 - Web routes root: _bmad-ui/src/routes/__root.tsx
-- Orchestrator runtime script: _bmad-ui/bmad-orchestrator/orchestrator.mjs
 
 ## Tech Stack Summary
 | Category | Technology | Version | Evidence |
@@ -39,14 +30,13 @@ This repository hosts BMAD orchestration tooling and a dashboard UI used to moni
 | Build tool | Vite | 7.1.7 | _bmad-ui/package.json |
 | Language tooling | TypeScript | 5.9.2 | _bmad-ui/package.json |
 | Testing | Vitest | 4.0.1 | _bmad-ui/package.json |
-| Orchestration runtime | Node.js script | N/A | _bmad-ui/bmad-orchestrator/orchestrator.mjs |
 
 ## Related Documentation
-- Architecture: architecture-bmad-ui.md, architecture-bmad-orchestrator.md
+- Architecture: architecture-bmad-ui.md (architecture-bmad-orchestrator.md is historical — orchestrator no longer in the tree)
 - Source tree: source-tree-analysis.md
 - API contracts: api-contracts-bmad-ui.md
 - Data models: data-models-bmad-ui.md
 - Components: component-inventory-bmad-ui.md
-- Development: development-guide-bmad-ui.md, development-guide-bmad-orchestrator.md
-- Deployment: deployment-guide.md
+- Development: [../DEVELOPMENT.md](../DEVELOPMENT.md) (development-guide-bmad-orchestrator.md is historical — orchestrator no longer in the tree)
+- Deployment: [../DEPLOYMENT.md](../DEPLOYMENT.md)
 - Integration: integration-architecture.md

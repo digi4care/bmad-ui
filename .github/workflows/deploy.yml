@@ -15,8 +15,7 @@ on:
         default: development
 
 permissions:
-  contents: write
-  actions: write
+  contents: read
 
 jobs:
   check-changes:
@@ -29,17 +28,17 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v5
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5
         with:
           package_json_file: _bmad-ui/package.json
 
       - name: Setup Node.js
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: "24"
           cache: "pnpm"
@@ -132,48 +131,20 @@ jobs:
     if: needs.check-changes.outputs.infra-changed == 'true'
     runs-on: ubuntu-latest
     name: Infrastructure Deploy
+    permissions:
+      # required to push the encrypted Terraform state to the terraform-state branch
+      contents: write
     outputs:
       project-id: ${{ steps.export-outputs.outputs.project-id }}
     env:
       TF_VAR_ENVIRONMENT: ${{ needs.check-changes.outputs.environment }}
-      DOTENV_PRIVATE_KEY: ${{ secrets.DOTENV_PRIVATE_KEY }}
+      TF_VAR_VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+      TF_VAR_VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
       TERRAFORM_STATE_ENCRYPT_KEY: ${{ secrets.TERRAFORM_STATE_ENCRYPT_KEY }}
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v5
-        with:
-          package_json_file: _bmad-ui/package.json
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v6
-        with:
-          node-version: "24"
-          cache: "pnpm"
-          cache-dependency-path: _bmad-ui/pnpm-lock.yaml
-
-      - name: Load secrets from encrypted .env
-        run: |
-          pnpm dlx @dotenvx/dotenvx run -- sh -c '
-            echo "::add-mask::$VERCEL_TOKEN"
-            echo "::add-mask::$VERCEL_ORG_ID"
-            write_env_var() {
-              local key="$1"
-              local value="$2"
-              local delimiter
-              delimiter="$(openssl rand -hex 16)"
-              {
-                echo "${key}<<${delimiter}"
-                printf "%s\n" "$value"
-                echo "${delimiter}"
-              } >> "$GITHUB_ENV"
-            }
-            write_env_var "TF_VAR_VERCEL_TOKEN" "$VERCEL_TOKEN"
-            write_env_var "TF_VAR_VERCEL_ORG_ID" "$VERCEL_ORG_ID"
-          '
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Fetch Terraform State from state branch
         working-directory: infra/vercel/src
@@ -202,7 +173,7 @@ jobs:
           fi
 
       - name: Setup Terraform
-        uses: hashicorp/setup-terraform@v4
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4
         with:
           terraform_version: "1.14.0"
           terraform_wrapper: false
@@ -300,47 +271,21 @@ jobs:
     outputs:
       preview-url: ${{ steps.preview-deploy.outputs.preview-url }}
     env:
-      DOTENV_PRIVATE_KEY: ${{ secrets.DOTENV_PRIVATE_KEY }}
+      VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+      VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Environment
         run: |
           echo "Environment: ${{ needs.check-changes.outputs.environment }}"
 
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v5
-        with:
-          package_json_file: _bmad-ui/package.json
-
       - name: Setup Node.js
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: "24"
-          cache: "pnpm"
-          cache-dependency-path: _bmad-ui/pnpm-lock.yaml
-
-      - name: Load secrets from encrypted .env
-        run: |
-          pnpm dlx @dotenvx/dotenvx run -- sh -c '
-            echo "::add-mask::$VERCEL_TOKEN"
-            echo "::add-mask::$VERCEL_ORG_ID"
-            write_env_var() {
-              local key="$1"
-              local value="$2"
-              local delimiter
-              delimiter="$(openssl rand -hex 16)"
-              {
-                echo "${key}<<${delimiter}"
-                printf "%s\n" "$value"
-                echo "${delimiter}"
-              } >> "$GITHUB_ENV"
-            }
-            write_env_var "VERCEL_TOKEN" "$VERCEL_TOKEN"
-            write_env_var "VERCEL_ORG_ID" "$VERCEL_ORG_ID"
-          '
 
       - name: Resolve Vercel Project ID
         run: |
@@ -413,43 +358,17 @@ jobs:
       name: production
       url: ${{ steps.production-deploy.outputs.url }}
     env:
-      DOTENV_PRIVATE_KEY: ${{ secrets.DOTENV_PRIVATE_KEY }}
+      VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+      VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v5
-        with:
-          package_json_file: _bmad-ui/package.json
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Setup Node.js
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: "24"
-          cache: "pnpm"
-          cache-dependency-path: _bmad-ui/pnpm-lock.yaml
-
-      - name: Load secrets from encrypted .env
-        run: |
-          pnpm dlx @dotenvx/dotenvx run -- sh -c '
-            echo "::add-mask::$VERCEL_TOKEN"
-            echo "::add-mask::$VERCEL_ORG_ID"
-            write_env_var() {
-              local key="$1"
-              local value="$2"
-              local delimiter
-              delimiter="$(openssl rand -hex 16)"
-              {
-                echo "${key}<<${delimiter}"
-                printf "%s\n" "$value"
-                echo "${delimiter}"
-              } >> "$GITHUB_ENV"
-            }
-            write_env_var "VERCEL_TOKEN" "$VERCEL_TOKEN"
-            write_env_var "VERCEL_ORG_ID" "$VERCEL_ORG_ID"
-          '
 
       - name: Resolve Vercel Project ID
         run: |

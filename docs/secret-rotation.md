@@ -1,109 +1,37 @@
 # Secret Rotation Runbook
 
-This document describes how to rotate secrets for bmad-ui and provides rollback procedures for recovery scenarios.
+This runbook describes how to rotate the secrets used by bmad-ui's workflows and how to recover when a rotation goes wrong.
 
----
+## Overview — Current Model
 
-## Overview — Two-Layer Secret Model
+All workflow secrets are stored as **direct GitHub Actions repository secrets** (Repository → Settings → Secrets and variables → Actions) and consumed by `.github/workflows/deploy.yml` and `.github/workflows/publish.yml`. No secrets are stored in the repository.
 
-bmad-ui uses a two-layer model to keep credentials encrypted at rest and auditable through repository history:
+| Secret | Used by | Purpose |
+|--------|---------|---------|
+| `VERCEL_TOKEN` | `deploy.yml` | Vercel API token |
+| `VERCEL_ORG_ID` | `deploy.yml` | Vercel organization ID |
+| `TERRAFORM_STATE_ENCRYPT_KEY` | `deploy.yml` | AES key for encrypting Terraform state |
+| `NPM_ACCESS_TOKEN` | `publish.yml` | npm token for publishing the package |
 
-**Layer 1 — dotenvx encrypted `.env` (committed to `main`)**
-
-The `.env` file contains encrypted ciphertext values. Only the public key is committed. The private decryption key is never committed.
-
-| Key | Stored in |
-|-----|-----------|
-| `TF_VAR_GH_PAT_TOKEN` | `.env` (encrypted) |
-| `TF_VAR_GITHUB_OWNER` | `.env` (encrypted) |
-| `TERRAFORM_STATE_ENCRYPT_KEY` | `.env` (encrypted) |
-| `VERCEL_ORG_ID` | `.env` (encrypted) |
-| `VERCEL_TOKEN` | `.env` (encrypted) |
-| `DOTENV_PUBLIC_KEY` | `.env` (plaintext — safe to commit) |
-
-**Layer 2 — GitHub Secrets (bootstrap secrets, not stored in `.env`)**
-
-| Secret | Purpose |
-|--------|---------|
-| `DOTENV_PRIVATE_KEY` | Decrypts `.env` at CI runtime |
-| `TERRAFORM_STATE_ENCRYPT_KEY` | Decrypts Terraform state before dotenvx runs |
+> Secret values are not configured or verified yet — see [DEPLOYMENT.md](../DEPLOYMENT.md) for the initial setup requirement.
 
 ---
 
 ## Rotating Application Secrets
 
-Use this procedure to rotate any secret stored in `.env` (e.g., `VERCEL_TOKEN`, `TF_VAR_GH_PAT_TOKEN`).
+Use this procedure to rotate `VERCEL_TOKEN`, `VERCEL_ORG_ID`, or `NPM_ACCESS_TOKEN`. The verification path depends on the secret; a deployment does not validate npm publishing permissions.
 
 **When to use:** Token expired, credential compromised, periodic rotation.
 
 ### Steps
 
-1. Obtain the new secret value from the relevant service (Vercel dashboard, GitHub PAT settings, etc.).
+1. Obtain the new secret value from the relevant service (Vercel dashboard, npm account settings, etc.).
 
-2. Encrypt the new value and update `.env`:
+2. Update the corresponding GitHub Secret: **Repository → Settings → Secrets and variables → Actions** → select the secret → **Update secret**.
 
-   ```bash
-   dotenvx set VERCEL_TOKEN "new-token-value"
-   ```
+3. No commit or pull request is needed — only the GitHub Secret value changes.
 
-   This re-encrypts the new value using the existing public key and writes it to `.env`. No other files change.
-
-3. Commit and push:
-
-   ```bash
-   git add .env
-   git commit -m "chore(secrets): rotate VERCEL_TOKEN"
-   git push origin main
-   ```
-
-4. No GitHub Secret changes are needed — only the `.env` content changes.
-
-5. Verify by triggering a workflow run (see [Verification](#verification-steps)).
-
----
-
-## Rotating the dotenvx Encryption Key
-
-Use this procedure when the private key itself is compromised or when performing a full key rotation.
-
-**When to use:** `DOTENV_PRIVATE_KEY` compromised, security audit requirement, transferring repo ownership.
-
-### Steps
-
-1. Generate a new key pair (overwrites `.env.keys` and re-encrypts `.env`):
-
-   ```bash
-   dotenvx genkeys
-   ```
-
-   This command:
-   - Creates a new key pair
-   - Re-encrypts all values in `.env` with the new public key
-   - Writes the new private key to `.env.keys`
-
-2. Update the `DOTENV_PRIVATE_KEY` GitHub Secret with the new private key value (without printing it to terminal):
-
-   ```bash
-   NEW_DOTENV_PRIVATE_KEY="$(grep '^DOTENV_PRIVATE_KEY=' .env.keys | cut -d '=' -f2-)"
-   gh secret set DOTENV_PRIVATE_KEY --repo lorenzogm/bmad-ui --body "$NEW_DOTENV_PRIVATE_KEY"
-   unset NEW_DOTENV_PRIVATE_KEY
-   ```
-
-   If you prefer the GitHub UI, copy the value from `.env.keys` in a local editor (not terminal output), then navigate to **Repository → Settings → Secrets and variables → Actions** and update `DOTENV_PRIVATE_KEY`.
-
-3. Commit and push the updated `.env`:
-
-   ```bash
-   git add .env
-   git commit -m "chore(secrets): rotate dotenvx encryption key"
-   git push origin main
-   ```
-
-   The `.env.keys` file is gitignored and must NOT be committed.
-
-4. Securely distribute the new `.env.keys` to all authorized maintainers (e.g., via your team's password manager).
-
-5. Verify by triggering a workflow run (see [Verification](#verification-steps)).
+4. Verify the rotated secret using the appropriate path below. Do not treat a successful deployment as verification of `NPM_ACCESS_TOKEN`.
 
 ---
 
@@ -169,28 +97,23 @@ Use this procedure to rotate the AES-256 key used to encrypt the Terraform state
 
    Navigate to **Repository → Settings → Secrets and variables → Actions** and update `TERRAFORM_STATE_ENCRYPT_KEY`.
 
-   Also update the encrypted value in `.env` (it is also stored there for Terraform steps):
-
-   ```bash
-   dotenvx set TERRAFORM_STATE_ENCRYPT_KEY "$NEW_KEY"
-   git add .env
-   git commit -m "chore(secrets): rotate TERRAFORM_STATE_ENCRYPT_KEY in .env"
-   git push origin main
-   ```
-
 7. Securely delete local plaintext state files and temporary artifacts:
 
    ```bash
    rm -rf "$STATE_TMP_DIR"
    ```
 
-8. Verify by triggering a workflow run (see [Verification](#verification-steps)).
+8. Verify by triggering a workflow run (see [Verification Steps](#verification-steps)).
 
 ---
 
 ## Verification Steps
 
-After any rotation, confirm the pipeline continues to operate:
+The correct verification path depends on the secret that changed.
+
+### Vercel credentials
+
+After rotating `VERCEL_TOKEN` or `VERCEL_ORG_ID`:
 
 1. Trigger a `workflow_dispatch` run on `deploy.yml`:
 
@@ -200,48 +123,24 @@ After any rotation, confirm the pipeline continues to operate:
 
    Or navigate to **Actions → bmad-ui-deploy → Run workflow**.
 
-2. Watch the run and confirm all jobs succeed: `check-changes`, `infra-deploy` (if infra changed), `deploy-preview`, `deploy-production` (if production).
+2. Confirm the deployment jobs succeed and the preview URL loads the application.
+3. Check workflow logs — secret values must appear as `***` (masked), not plaintext.
 
-3. Confirm the deployed preview URL loads the application correctly.
+### `NPM_ACCESS_TOKEN`
 
-4. Check workflow logs — secret values must appear as `***` (masked), not plaintext.
+`npm whoami --registry=https://registry.npmjs.org` can confirm that a token authenticates, but does not prove that it has write access to this package. The authoritative write-access check is a successful `npm publish` in `.github/workflows/publish.yml`; `deploy.yml` never consumes this token.
+
+The publish workflow runs only for a published GitHub Release. Rotate the token immediately before an already-planned release and treat it as unverified until that release's publish job succeeds. Do not create a release solely to test a token. If the token is compromised, revoke it immediately; the next controlled release is the write-access verification.
 
 ---
 
 ## Rollback Procedure
 
-### Rollback a rotated `.env` value
+### Rollback a rotated application secret
 
-If a newly rotated application secret (e.g., `VERCEL_TOKEN`) breaks the pipeline:
+If a rotated Vercel credential breaks deployment, restore the previous value in **Repository → Settings → Secrets and variables → Actions**, then run `deploy.yml` to confirm recovery.
 
-1. Revert the `.env` commit:
-
-   ```bash
-   git revert <commit-sha>   # creates a new commit undoing the change
-   # or restore a specific version:
-   git checkout <previous-sha> -- .env
-   git commit -m "revert(secrets): restore previous VERCEL_TOKEN"
-   git push origin main
-   ```
-
-2. Restore the old secret value in the external service (e.g., re-activate the old Vercel token if not yet expired).
-
-3. Trigger a workflow run to confirm recovery.
-
-### Rollback a rotated `DOTENV_PRIVATE_KEY`
-
-If the new key breaks decryption:
-
-1. Restore the previous `DOTENV_PRIVATE_KEY` GitHub Secret value (retrieve from your password manager).
-2. Revert the `.env` commit that updated the public key:
-
-   ```bash
-   git revert <commit-sha-of-dotenvx-genkeys>
-   git push origin main
-   ```
-
-3. Restore the old `.env.keys` locally from your password manager.
-4. Trigger a workflow run to confirm recovery.
+If publishing fails after rotating `NPM_ACCESS_TOKEN`, correct or restore the token (only if the previous token is still safe to use), then rerun the failed publish workflow. A successful deployment run does not verify npm package write access.
 
 ### Rollback a rotated `TERRAFORM_STATE_ENCRYPT_KEY`
 
@@ -258,14 +157,13 @@ If the new Terraform state encryption key breaks deployment:
    git checkout main
    ```
 
-3. Revert the `.env` commit that updated `TERRAFORM_STATE_ENCRYPT_KEY`.
-4. Trigger a workflow run to confirm recovery.
+3. Trigger a workflow run to confirm recovery.
 
 ---
 
-## Audit Results
+## Historical Audit Results (legacy dotenvx model)
 
-Recorded after completing story 3.3 (2026-04-16):
+> Recorded on 2026-04-16 under the previous dotenvx-encrypted-`.env` model. Kept for historical reference; the checks below refer to files and workflow steps that no longer exist.
 
 | Check | Result |
 |-------|--------|
@@ -276,13 +174,15 @@ Recorded after completing story 3.3 (2026-04-16):
 | No `set -x` or `run: env` debug commands in `deploy.yml` | ✅ Confirmed |
 | `::add-mask::` added for all dotenvx-decrypted secrets in `deploy.yml` | ✅ Added to all 3 job locations |
 
+## Legacy Procedures (historical)
+
+> **Historical reference only — no longer current.** The previous model rotated secrets by re-encrypting a tracked `.env` file with `dotenvx set`, rotating the dotenvx key pair with `dotenvx genkeys`, and updating the `DOTENV_PRIVATE_KEY` GitHub Secret. Those procedures depended on the tracked encrypted `.env`, which no longer exists; do not follow them. The details remain available in git history.
+
 ---
 
 ## References
 
-- [`docs/secrets-workflow.md`](./secrets-workflow.md) — daily secrets usage guide
-- [`.env`](../.env) — encrypted secrets file
-- [`.gitignore`](../.gitignore) — exclusion rules for secret files
-- [`.github/workflows/deploy.yml`](../.github/workflows/deploy.yml) — CI workflow with masking
-- [dotenvx documentation](https://dotenvx.com/docs)
-- [architecture.md — Authentication & Security](../_bmad-output/planning-artifacts/architecture.md)
+- [DEPLOYMENT.md](../DEPLOYMENT.md) — required secrets, deployment targets, and the release flow
+- [docs/secrets-workflow.md](./secrets-workflow.md) — secrets overview
+- [`.github/workflows/deploy.yml`](../.github/workflows/deploy.yml) — deployment pipeline
+- [`.github/workflows/publish.yml`](../.github/workflows/publish.yml) — release-triggered npm publish pipeline

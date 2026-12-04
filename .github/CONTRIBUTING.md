@@ -4,25 +4,14 @@ Thank you for your interest in contributing to bmad-ui! We welcome contributions
 
 ## Getting Started
 
-- [Development Guide](../docs/development-guide-bmad-ui.md) — local setup and dev workflow
+- [Development Guide](../DEVELOPMENT.md) — local setup, app commands, and quality checks
+- [Deployment Guide](../DEPLOYMENT.md) — deployment options, required secrets, and the release flow
 - [Project Overview](../docs/project-overview.md) — codebase structure and architecture
-- [Secrets Workflow](../docs/secrets-workflow.md) — encrypted secrets and dotenvx setup
+- [Secrets Workflow](../docs/secrets-workflow.md) — secrets overview and links to maintainer guides
 
 ### Local Setup
 
-```bash
-# Move to the app workspace
-cd _bmad-ui
-
-# Install dependencies
-pnpm install
-
-# Start development server
-pnpm dev
-
-# Run quality checks
-pnpm run check
-```
+See the [Development Guide](../DEVELOPMENT.md) for prerequisites, setup, and app commands.
 
 ## Development Workflow
 
@@ -43,16 +32,12 @@ Always branch from `main`: `git checkout -b feature/your-feature`
 
 1. Create a branch from `main`
 2. Make focused, well-scoped changes
-3. Run all checks before committing:
-   ```bash
-   cd _bmad-ui
-   pnpm run check   # lint + types + tests + build
-   ```
+3. Run all checks before committing (`pnpm run check` — see the [Development Guide](../DEVELOPMENT.md))
 4. Commit with clear, descriptive messages
 
 ### Submitting a Pull Request
 
-1. Push your branch to your fork
+1. Push your branch to your fork (or, if you have write access, directly to this repository).
 2. Open a PR against `main` with a clear title and description
 3. Link related issues: `Closes #123`
 4. Ensure all CI checks pass (TypeScript, Biome lint, build, tests)
@@ -67,6 +52,8 @@ Documentation improvements are the fastest path to improving the contributor exp
 
 A docs-only PR modifies only:
 - `README.md`
+- `DEVELOPMENT.md`
+- `DEPLOYMENT.md`
 - `docs/**/*.md`
 - `.github/CONTRIBUTING.md`
 - `.github/*.md` (other markdown in `.github/`)
@@ -75,8 +62,8 @@ No source code, config, or workflow files should be changed in a docs-only PR.
 
 ### How to Submit a Docs Improvement
 
-1. Fork the repository and create a branch: `git checkout -b docs/fix-setup-steps`
-2. Edit the relevant file(s) in `docs/` or `README.md`
+1. Create a branch from `main`: `git checkout -b docs/fix-setup-steps`
+2. Edit the relevant file(s) (`README.md`, `DEVELOPMENT.md`, `DEPLOYMENT.md`, or `docs/`)
 3. Open a PR against `main` with the title prefix `docs:` (e.g., `docs: fix pnpm install step`)
 4. Mark **Documentation update** in the PR Type of Change checklist
 5. Mark the Testing section as **N/A** — no test runs required for docs-only PRs
@@ -95,31 +82,17 @@ No Biome lint, TypeScript, or build checks are required for docs-only changes.
 
 Maintainers can use this one-liner when directing contributors:
 
-> See [Documentation Contributions](.github/CONTRIBUTING.md#documentation-contributions) in the contributing guide for how to submit a docs improvement.
+> See [Documentation Contributions](CONTRIBUTING.md#documentation-contributions) in the contributing guide for how to submit a docs improvement.
 
 ## Code Quality
 
-| Tool | Command | Purpose |
-|------|---------|---------|
-| **Biome** | `biome check src/` | Linting + formatting |
-| **TypeScript** | `pnpm run check:types` | Type checking |
-| **Vitest** | `pnpm run check:tests` | Unit tests |
-| **Vite** | `pnpm run build` | Production build check |
+Quality checks (Biome, TypeScript, Vitest, build) are documented in the [Development Guide](../DEVELOPMENT.md) — run `pnpm run check` from `_bmad-ui` before every commit.
 
 See [Project Context](../_bmad-output/project-context.md) for detailed coding rules and patterns.
 
 ## Secrets & Credentials
 
-**Good news: frontend development requires no secrets.**
-
-The following commands work immediately after `pnpm install` — no environment variables needed:
-
-```bash
-cd _bmad-ui
-pnpm dev           # Start dev server
-pnpm run check     # Lint + typecheck + tests + build
-pnpm run build     # Production build
-```
+**Good news: frontend development requires no secrets.** All app commands (`pnpm dev`, `pnpm run check`, `pnpm build`) work immediately after `pnpm install` — no environment variables needed. See the [Development Guide](../DEVELOPMENT.md) for the full command list.
 
 ### What Requires Production Secrets
 
@@ -129,29 +102,27 @@ The following workflows require credentials held only by maintainers:
 |------|---------------|-------------|
 | Deploy to Vercel | `.github/workflows/deploy.yml` | Maintainers only |
 | Provision infrastructure | `infra/github/src/`, `infra/vercel/src/` | Maintainers only |
-| Decrypt `.env` values | `dotenvx run --` | Maintainers with `DOTENV_PRIVATE_KEY` |
+| Manage deployment secrets | GitHub Actions secrets — see [DEPLOYMENT.md](../DEPLOYMENT.md) | Maintainers only |
 
 ### For Contributors
 
-- See `.env.example` for the full list of environment variables and their purpose
 - Do **not** add plaintext secret values to `.env`, `.env.local`, or any tracked file
-- If a workflow fails with a `DOTENV_PRIVATE_KEY` error, that workflow requires maintainer access
-- Open a [GitHub Discussion](https://github.com/lorenzogm/bmad-ui/discussions) if you need help
+- If a workflow fails with a missing-secret error, that workflow requires maintainer access
+- Open a [GitHub Discussion](https://github.com/digi4care/bmad-ui/discussions) if you need help
 
 ### For Maintainers
 
-- The decryption key lives in `.env.keys` (gitignored)
-- Production secrets are encrypted in `.env` using dotenvx public-key encryption
-- GitHub Secrets (`DOTENV_PRIVATE_KEY`, `TERRAFORM_STATE_ENCRYPT_KEY`) power the CI/CD pipeline
+- The deployment and publish workflows consume direct GitHub Actions secrets — see the [Deployment Guide](../DEPLOYMENT.md) for the exact secret names and the release flow
+- Secret rotation procedures live in [docs/secret-rotation.md](../docs/secret-rotation.md)
 
 ## Reporting Issues
 
-- Search [existing issues](https://github.com/lorenzogm/bmad-ui/issues) first
+- Search [existing issues](https://github.com/digi4care/bmad-ui/issues) first
 - Use descriptive titles and include steps to reproduce
 - Add the `good-first-issue` label if you think it's approachable for new contributors
 
 ## Questions?
 
-Open a [GitHub Discussion](https://github.com/lorenzogm/bmad-ui/discussions) or an issue with the `question` label — we're happy to help.
+Open a [GitHub Discussion](https://github.com/digi4care/bmad-ui/discussions) or an issue with the `question` label — we're happy to help.
 
 Thanks for contributing! 🚀

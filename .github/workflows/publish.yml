@@ -1,144 +1,52 @@
 name: Publish to npm
 
 on:
-  workflow_dispatch:
+  release:
+    types: [published]
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   publish:
     runs-on: ubuntu-latest
     name: Publish
-    env:
-      DOTENV_PRIVATE_KEY: ${{ secrets.DOTENV_PRIVATE_KEY }}
+    if: github.event.release.prerelease == false
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v5
-        with:
-          package_json_file: _bmad-ui/package.json
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '20'
           registry-url: 'https://registry.npmjs.org'
 
-      - name: Load secrets from encrypted .env
+      - name: Verify release tag matches package version
         run: |
-          pnpm dlx @dotenvx/dotenvx run -- sh -c '
-            echo "::add-mask::$NPM_ACCESS_TOKEN"
-            write_env_var() {
-              local key="$1"
-              local value="$2"
-              local delimiter
-              delimiter="$(openssl rand -hex 16)"
-              {
-                echo "${key}<<${delimiter}"
-                printf "%s\n" "$value"
-                echo "${delimiter}"
-              } >> "$GITHUB_ENV"
-            }
-            write_env_var "NODE_AUTH_TOKEN" "$NPM_ACCESS_TOKEN"
-          '
-
-      - name: Determine version bump
-        id: version
-        run: |
-          CURRENT_VERSION=$(node -p "require('./package.json').version")
-          echo "Current package.json version: $CURRENT_VERSION"
-
-          # Find the last published version on npm (fallback to 0.0.0 if not yet published)
-          PUBLISHED_VERSION=$(npm view bmad-method-ui version 2>/dev/null || echo "0.0.0")
-          echo "Last published npm version: $PUBLISHED_VERSION"
-
-          # Find the git tag for the last published version (v<version> or <version>)
-          LAST_TAG=$(git tag --list "v${PUBLISHED_VERSION}" "${PUBLISHED_VERSION}" | head -1)
-          if [ -z "$LAST_TAG" ]; then
-            echo "No git tag found for $PUBLISHED_VERSION — diffing full history"
-            COMMITS=$(git log --pretty=format:"%s" HEAD)
-          else
-            echo "Diffing commits since tag: $LAST_TAG"
-            COMMITS=$(git log --pretty=format:"%s" "${LAST_TAG}..HEAD")
+          TAG_VERSION="${GITHUB_REF_NAME#v}"
+          PKG_VERSION=$(node -p "require('./package.json').version")
+          echo "Release tag version: $TAG_VERSION"
+          echo "package.json version: $PKG_VERSION"
+          if [ "$TAG_VERSION" != "$PKG_VERSION" ]; then
+            echo "::error::Release tag '${GITHUB_REF_NAME}' does not match package.json version '${PKG_VERSION}'. Bump the version via a pull request to main, then create the release."
+            exit 1
           fi
-
-          if [ -z "$COMMITS" ]; then
-            echo "No new commits since last publish. Nothing to do."
-            echo "bump=none" >> $GITHUB_OUTPUT
-            exit 0
-          fi
-
-          # Detect bump type from conventional commits
-          BUMP="patch"
-          while IFS= read -r msg; do
-            if echo "$msg" | grep -qiE "BREAKING[[:space:]]CHANGE|^[a-z]+(\([^)]+\))?!:"; then
-              BUMP="major"
-              break
-            elif echo "$msg" | grep -qiE "^feat(\([^)]+\))?:"; then
-              BUMP="minor"
-            fi
-          done <<< "$COMMITS"
-
-          echo "Detected bump: $BUMP"
-
-          # Compute new version
-          IFS='.' read -r MAJOR MINOR PATCH <<< "$PUBLISHED_VERSION"
-          case "$BUMP" in
-            major) NEW_VERSION="$((MAJOR + 1)).0.0" ;;
-            minor) NEW_VERSION="${MAJOR}.$((MINOR + 1)).0" ;;
-            patch) NEW_VERSION="${MAJOR}.${MINOR}.$((PATCH + 1))" ;;
-          esac
-
-          echo "New version: $NEW_VERSION"
-          echo "bump=$BUMP" >> $GITHUB_OUTPUT
-          echo "new_version=$NEW_VERSION" >> $GITHUB_OUTPUT
-
-      - name: Abort if no changes
-        if: steps.version.outputs.bump == 'none'
-        run: |
-          echo "No new commits since last publish — skipping."
-          exit 0
-
-      - name: Apply version bump
-        if: steps.version.outputs.bump != 'none'
-        env:
-          NEW_VERSION: ${{ steps.version.outputs.new_version }}
-        run: |
-          npm version "$NEW_VERSION" --no-git-tag-version --allow-same-version
-          echo "package.json updated to $NEW_VERSION"
-
-      - name: Commit version bump
-        if: steps.version.outputs.bump != 'none'
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add package.json
-          if git diff --cached --quiet; then
-            echo "package.json already at target version — skipping commit"
-          else
-            git commit -m "chore(release): bump version to ${{ steps.version.outputs.new_version }} [${{ steps.version.outputs.bump }}]"
-          fi
-          git tag -f "v${{ steps.version.outputs.new_version }}"
-          git push origin HEAD --tags --force || echo "::warning::Could not push commit to protected branch. Tag was pushed."
 
       - name: Publish
-        if: steps.version.outputs.bump != 'none'
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_ACCESS_TOKEN }}
         run: npm publish
 
       - name: Summary
         if: always()
         run: |
+          VERSION=$(node -p "require('./package.json').version" 2>/dev/null || echo "unknown")
           echo "## npm Publish Summary" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "| Field | Value |" >> $GITHUB_STEP_SUMMARY
           echo "|---|---|" >> $GITHUB_STEP_SUMMARY
-          echo "| Bump | ${{ steps.version.outputs.bump }} |" >> $GITHUB_STEP_SUMMARY
-          echo "| Version | ${{ steps.version.outputs.new_version }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| Tag | \`${{ github.ref_name }}\` |" >> $GITHUB_STEP_SUMMARY
+          echo "| Version | $VERSION |" >> $GITHUB_STEP_SUMMARY
           echo "| Commit | \`${{ github.sha }}\` |" >> $GITHUB_STEP_SUMMARY
-
