@@ -4,6 +4,7 @@
 
 ```text
 bmad-ui/
+├── _bmad/                         # BMAD core/config module assets
 ├── _bmad-ui/
 │   ├── bmad-ui/                   # Part: Web dashboard application
 │   │   ├── index.html             # Vite app HTML shell
