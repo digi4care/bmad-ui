@@ -1,11 +1,11 @@
 import { existsSync } from "node:fs";
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { agentsDir, sprintStatusFile } from "../paths.js";
-import { buildMode, runtimeLogsDir, runtimeStatePath, type RuntimeSession, type RuntimeState } from "../runtime/index.js";
-import { SPRINT_STORY_STATUS_REGEX } from "../sprint/index.js";
-import type { AgentSession, AnalyticsCostingData, SessionAnalyticsData } from "./costing.js";
-import { parseTokenUsageFromLog, zeroUsage } from "./costing.js";
+import { agentsDir, sprintStatusFile } from "../paths.ts";
+import { buildMode, runtimeLogsDir, runtimeStatePath, type RuntimeSession, type RuntimeState } from "../runtime/index.ts";
+import { SPRINT_STORY_STATUS_REGEX } from "../sprint/index.ts";
+import type { AgentSession, AnalyticsCostingData, SessionAnalyticsData } from "./costing.ts";
+import { parseTokenUsageFromLog, zeroUsage } from "./costing.ts";
 
 export const analyticsStorePath = path.join(agentsDir, "agent-sessions.json");
 export const legacyAnalyticsStorePaths: string[] = [];

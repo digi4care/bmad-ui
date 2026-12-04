@@ -3,15 +3,15 @@ import { readFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
   readAnalyticsStore,
-} from "../analytics/index.js";
+} from "../analytics/index.ts";
 import {
   loadSprintOverview,
-} from "../sprint/index.js";
+} from "../sprint/index.ts";
 import {
   epicsFile,
   getEpicMetadataFromMarkdown,
   getPlannedStoriesFromEpics,
-} from "../epics/index.js";
+} from "../epics/index.ts";
 
 const EPIC_DETAIL_PATH_REGEX = /^\/api\/epic\/epic-(\d+)$/;
 

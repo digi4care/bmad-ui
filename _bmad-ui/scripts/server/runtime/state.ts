@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs"
 import { mkdir, readFile, writeFile } from "node:fs/promises"
 import path from "node:path"
-import { agentsDir } from "../paths"
+import { agentsDir } from "../paths.ts"
 
 export const runtimeStatePath = path.join(agentsDir, "runtime-state.json")
 export const runtimeLogsDir = path.join(agentsDir, "logs")

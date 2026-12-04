@@ -3,10 +3,10 @@ import { existsSync, statSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import process from "node:process";
 import { promisify } from "node:util";
-import { projectRoot } from "../paths.js";
-import { updateSprintStoryStatus } from "../epics/index.js";
-import { persistRuntimeState, type RuntimeSession, type RuntimeState } from "./state.js";
-import type { SessionAnalyticsData } from "../analytics/index.js";
+import { projectRoot } from "../paths.ts";
+import { updateSprintStoryStatus } from "../epics/index.ts";
+import { persistRuntimeState, type RuntimeSession, type RuntimeState } from "./state.ts";
+import type { SessionAnalyticsData } from "../analytics/index.ts";
 
 const execFileAsync = promisify(execFile);
 

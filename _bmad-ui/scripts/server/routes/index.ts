@@ -1,15 +1,15 @@
 // biome-ignore lint/performance/noBarrelFile: attachApi coordinator — not a pure re-export barrel
 import type { ViteDevServer } from "vite";
-import { handleOverviewRoutes } from "./overview.js";
-import { handleSessionRoutes } from "./sessions.js";
-import { handleOrchestratorRoutes } from "./orchestrator.js";
-import { handleStoriesRoutes } from "./stories.js";
-import { handleEpicsRoutes } from "./epics.js";
-import { handleAnalyticsRoutes } from "./analytics.js";
-import { handleWorkflowRoutes } from "./workflow.js";
-import { handleDocsRoutes } from "./docs.js";
-import { handleLinksRoutes } from "./links.js";
-import { handleNotesRoutes } from "./notes.js";
+import { handleOverviewRoutes } from "./overview.ts";
+import { handleSessionRoutes } from "./sessions.ts";
+import { handleOrchestratorRoutes } from "./orchestrator.ts";
+import { handleStoriesRoutes } from "./stories.ts";
+import { handleEpicsRoutes } from "./epics.ts";
+import { handleAnalyticsRoutes } from "./analytics.ts";
+import { handleWorkflowRoutes } from "./workflow.ts";
+import { handleDocsRoutes } from "./docs.ts";
+import { handleLinksRoutes } from "./links.ts";
+import { handleNotesRoutes } from "./notes.ts";
 
 export function attachApi(server: ViteDevServer): void {
   server.middlewares.use((req, res, next) => {
@@ -44,6 +44,6 @@ export function attachApi(server: ViteDevServer): void {
   });
 }
 
-export { buildDocDetailPayload, buildDocsListPayload } from "./docs.js";
-export { buildOverviewPayload } from "./overview.js";
-export { buildWorkflowStepDetailPayload } from "./workflow.js";
+export { buildDocDetailPayload, buildDocsListPayload } from "./docs.ts";
+export { buildOverviewPayload } from "./overview.ts";
+export { buildWorkflowStepDetailPayload } from "./workflow.ts";

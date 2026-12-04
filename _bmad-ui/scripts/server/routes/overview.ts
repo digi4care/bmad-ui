@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import type { RuntimeState } from "../runtime/index.js";
+import type { RuntimeState } from "../runtime/index.ts";
 import {
   activeWorkflowSkill,
   ensureRunningProcessStateIsFresh,
@@ -11,27 +11,27 @@ import {
   runningProcessCanAcceptInput,
   runningSessionProcesses,
   setActiveWorkflowSkill,
-} from "../runtime/index.js";
+} from "../runtime/index.ts";
 import {
   STORY_WORKFLOW_STEPS,
   loadSprintOverview,
   summarizeEpicSteps,
-} from "../sprint/index.js";
+} from "../sprint/index.ts";
 import {
   buildDependencyTree,
   epicsFile,
   loadStoryDependencies,
   parseEpicMarkdownRows,
   summarizeEpicConsistency,
-} from "../epics/index.js";
-import { getExternalCliProcesses } from "../logs/index.js";
+} from "../epics/index.ts";
+import { getExternalCliProcesses } from "../logs/index.ts";
 import {
   analyticsToRuntimeSession,
   readAnalyticsStore,
   upsertAnalyticsSession,
-} from "../analytics/index.js";
-import { readAgentSessionsFile } from "../analytics/index.js";
-import { artifactsRoot } from "../paths.js";
+} from "../analytics/index.ts";
+import { readAgentSessionsFile } from "../analytics/index.ts";
+import { artifactsRoot } from "../paths.ts";
 
 export async function buildOverviewPayload() {
   ensureRunningProcessStateIsFresh();

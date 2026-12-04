@@ -8,7 +8,7 @@ import {
   sessionToAnalyticsUpdate,
   upsertAnalyticsSession,
   persistSessionAnalytics,
-} from "../analytics/index.js";
+} from "../analytics/index.ts";
 import {
   buildAgentCommand,
   markZombieAnalyticsSessionsFailed,
@@ -17,14 +17,14 @@ import {
   resetRunningProcessState,
   startRuntimeSession,
   ensureRunningProcessStateIsFresh,
-} from "../runtime/index.js";
+} from "../runtime/index.ts";
 import {
   buildSessionDetailPayload,
   readOptionalTextFile,
-} from "../logs/index.js";
-import { loadStoryDependencies } from "../epics/index.js";
-import { agentsDir } from "../paths.js";
-import { parseJsonBody } from "./utils.js";
+} from "../logs/index.ts";
+import { loadStoryDependencies } from "../epics/index.ts";
+import { agentsDir } from "../paths.ts";
+import { parseJsonBody } from "./utils.ts";
 
 const SESSION_DETAIL_PATH_REGEX = /^\/api\/session\/([^/]+)$/;
 const SESSION_EVENTS_PATH_REGEX = /^\/api\/events\/session\/([^/]+)$/;

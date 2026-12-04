@@ -2,8 +2,8 @@ import path from "node:path";
 import { existsSync, readFileSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import type { ParsedEpicMarkdownRow } from "./parser";
-import { projectRoot, sprintStatusFile } from "../paths.js";
-import type { EpicStatus, SprintOverview, StoryStatus } from "../sprint/index.js";
+import { projectRoot, sprintStatusFile } from "../paths.ts";
+import type { EpicStatus, SprintOverview, StoryStatus } from "../sprint/index.ts";
 
 export const storyDependenciesFile = path.join(
 	projectRoot,

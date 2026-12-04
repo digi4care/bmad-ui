@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs"
 import type { IncomingMessage, ServerResponse } from "node:http"
 import path from "node:path"
-import { projectRoot } from "../paths.js"
+import { projectRoot } from "../paths.ts"
 
 export type DocListEntry = {
   id: string

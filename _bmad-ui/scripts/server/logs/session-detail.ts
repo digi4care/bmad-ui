@@ -2,11 +2,11 @@ import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { promisify } from "node:util";
-import type { RuntimeSession } from "../runtime/index.js";
-import { buildMode, runningSessionProcesses } from "../runtime/index.js";
-import type { StoryWorkflowStepSkill, WorkflowStepState } from "../sprint/index.js";
-import type { SessionAnalyticsData } from "../analytics/index.js";
-import { buildCleanLogContent, stripAnsi } from "./events.js";
+import type { RuntimeSession } from "../runtime/index.ts";
+import { buildMode, runningSessionProcesses } from "../runtime/index.ts";
+import type { StoryWorkflowStepSkill, WorkflowStepState } from "../sprint/index.ts";
+import type { SessionAnalyticsData } from "../analytics/index.ts";
+import { buildCleanLogContent, stripAnsi } from "./events.ts";
 
 const execFileAsync = promisify(execFile);
 

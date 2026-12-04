@@ -1,5 +1,5 @@
 import path from "node:path";
-import { projectRoot } from "../paths.js";
+import { projectRoot } from "../paths.ts";
 
 export const linksFile = path.join(projectRoot, "_bmad-ui", "artifacts", "links.yaml");
 

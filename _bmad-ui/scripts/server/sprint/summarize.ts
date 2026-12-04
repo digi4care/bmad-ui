@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
-import { artifactsRoot, sprintStatusFile } from "../paths.js";
+import { artifactsRoot, sprintStatusFile } from "../paths.ts";
 import {
 	EPICS_EPIC_HEADING_REGEX,
 	EPICS_EPIC_HEADING_WITH_NAME_REGEX,
@@ -10,7 +10,7 @@ import {
 	deriveEpicStatusFromStories,
 	epicsFile,
 	slugifyStoryLabel,
-} from "../epics/index.js";
+} from "../epics/index.ts";
 
 // TODO Story 11.5: replace with import from ../analytics
 type SprintSessionRef = {
