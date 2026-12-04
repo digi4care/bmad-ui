@@ -1,10 +1,23 @@
 import { useQuery } from "@tanstack/react-query"
 import { createRoute, Link, useParams } from "@tanstack/react-router"
-import { marked } from "marked"
+import { marked, Renderer } from "marked"
 import type { DocDetailResponse } from "../lib/docs-catalog"
+import { resolveDocLinkHref } from "../lib/docs-catalog"
 import { PageSkeleton, QueryErrorState } from "../lib/loading-states"
 import { apiUrl } from "../lib/mode"
 import { rootRoute } from "./__root"
+
+// Renderer that maps relative Markdown file links to in-app docs routes;
+// all other links keep the default marked rendering (escaping, titles).
+function createDocsRenderer(docPath: string): Renderer {
+  const renderer = new Renderer()
+  const defaultLink = renderer.link
+  renderer.link = function (token) {
+    const mapped = resolveDocLinkHref(docPath, token.href)
+    return defaultLink.call(this, mapped === null ? token : { ...token, href: mapped })
+  }
+  return renderer
+}
 
 function DocDetailPage() {
   const { docId } = useParams({ from: "/docs/$docId" as const })
@@ -45,7 +58,9 @@ function DocDetailPage() {
   }
 
   const doc = data?.doc
-  const htmlContent = data?.content ? String(marked.parse(data.content)) : ""
+  const htmlContent = data?.content
+    ? String(marked.parse(data.content, { renderer: createDocsRenderer(doc?.path ?? "") }))
+    : ""
 
   return (
     <main className="screen">
