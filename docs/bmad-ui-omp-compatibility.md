@@ -1,6 +1,6 @@
 # OMP compatibility: issue and PR brief
 
-**Status:** contribution brief only. No issue or PR has been created, and no OMP code has been added to this checkout by this document. The next session opened in this repository can use the drafts below after resolving the noted open decisions.
+**Status:** contribution brief only. No issue or PR has been created, and this document adds no OMP code to this checkout. The next session opened in this repository can use the drafts below after resolving the noted open decisions.
 
 ## Goal
 
@@ -8,12 +8,21 @@ Add support for running bmad-ui workflow sessions through the user's active OMP 
 
 The OMP profile and the bmad-ui application are separate projects. This repository PR should add runtime support to the app; it must not import or depend on the OMP profile's `agent/extensions/bmad-ui.ts` launcher or its BMAD skill installer.
 
+## Decisions to settle before implementation
+
+1. **Runtime selection:** explicit setting (recommended, preserving the current default) or automatic selection. Do not infer this from whether `omp` happens to be on `PATH`.
+2. **Worktree/Git side effects:** the current runner can merge and push successful worktree sessions. Decide whether OMP must never do this, whether it is an explicit opt-in, and whether existing behavior remains unchanged for the current runner.
+3. **Skill aliases and availability:** define whether the app keeps a curated legacy-to-OMP alias map or consumes a runtime-provided skill list. Unsupported skills must fail clearly rather than launching a misleading workflow.
+4. **UI state paths:** specify the app-level configuration for project root and UI state. Do not make the app depend on the profile extension's private layout.
+5. **Compatibility tags:** expose only fork tags that passed the OMP checks. Record the fork tag, exact commit, upstream base tag/commit, and compatibility evidence. Tag naming is still to be agreed.
+6. **Existing upstream proposal:** identify the April issue/PR the user reports, then continue or cross-link that work rather than creating duplicate GitHub artifacts.
+
 ## Repository and proposal context
 
 - This checkout is the fork `digi4care/bmad-ui`; the package metadata identifies `lorenzogm/bmad-ui` as upstream. Both currently use `main` as the default branch.
 - The app workspace is `_bmad-ui/` inside this repository.
 - The user reports an existing upstream OMP-related issue and PR from April. Their exact URLs/IDs were not supplied here. Do not create a duplicate: find those threads and decide whether to update, cross-link, or supersede them before publication.
-- A read-only inventory on 2026-12-04 of the upstream repository declared in `package.json` did not identify an OMP-related item: it returned issue #3 and PRs #1/#2 with unrelated titles. This may not cover the April proposal the user means; verify broader terms and the user's reference before filing.
+- A read-only inventory on 2026-12-04 of the upstream repository declared in `package.json` did not identify an OMP-related item: it returned issue #3 and PRs #1/#2 with unrelated titles. This may not cover the April proposal the user means; search with broader terms and verify the user's reference before filing.
 - The current `docs/integration-architecture.md` and `docs/architecture-bmad-orchestrator.md` describe a separate orchestrator process. In the inspected app workspace, `scripts/server/runtime/` contains `index.ts`, `sessions.ts`, and `state.ts`; it has no `omp-rpc.ts`. The route code currently builds an agent command and starts it through the existing process runtime. Update architecture docs as part of an accepted OMP implementation so they match the source.
 
 ## Current app behavior observed in this checkout
@@ -22,7 +31,7 @@ The OMP profile and the bmad-ui application are separate projects. This reposito
 2. `routes/workflow.ts` handles `POST /api/workflow/run-skill`, builds a prompt and session record, and calls the existing runtime.
 3. `runtime/sessions.ts` builds a command from `BMAD_AGENT_COMMAND_TEMPLATE` (defaulting to a Copilot CLI command) and starts it with `spawn(..., { shell: true })`.
 4. Session routes provide detail, events, follow-up input, start, and abort. The UI depends on the existing session and analytics records.
-5. On successful sessions with a `worktreePath`, the current runtime can checkout `main`, fetch, merge using `-X theirs`, push `origin/main`, and remove the worktree/branch. This is a significant side effect and must not be changed or carried into OMP mode implicitly. Define its intended behavior explicitly before implementation.
+5. On successful sessions with a `worktreePath`, the current runtime can check out `main`, fetch, merge using `-X theirs`, push `origin/main`, and remove the worktree/branch. This is a significant side effect and must not be changed or carried into OMP mode implicitly. Define its intended behavior explicitly before implementation.
 6. `paths.ts` currently derives project and state locations from the app workspace. An OMP integration that needs profile-specific state must define explicit configuration without mixing project artifacts and UI/runtime logs.
 
 ## Issue draft
@@ -39,7 +48,7 @@ The current app builds and starts an agent CLI command through its existing comm
 
 ### Proposed Solution
 
-Add an OMP runtime adapter that launches `omp --mode rpc --no-ui`, waits for readiness, sends workflow prompts through JSONL RPC, forwards assistant/session events to the existing session and analytics model, and supports follow-up input, abort, timeout, and child-process cleanup. Preserve the existing runner for current users; make runtime selection explicit rather than silently replacing the default.
+Add an OMP runtime adapter that launches `omp --mode rpc --no-ui`, waits for readiness, sends workflow prompts through JSONL RPC, forwards assistant/session events to the existing session and analytics model, and supports follow-up input, abort, timeout, and child-process cleanup. Preserve the existing runner for current users; make runtime selection explicit rather than silently replacing the default. Only advertise fork releases that have passed OMP compatibility checks.
 
 ### Alternative Solutions
 
@@ -48,7 +57,7 @@ Add an OMP runtime adapter that launches `omp --mode rpc --no-ui`, waits for rea
 
 ### Additional Context
 
-The user reports an existing upstream issue and PR from April. Link those first and avoid duplicate filing. OMP-compatible UI releases must be explicitly tested; upstream tags that have not passed the OMP compatibility checks are not installable update options.
+The user reports an existing upstream issue and PR from April. Link those first and avoid duplicate filing.
 
 ## PR outline
 
@@ -73,7 +82,7 @@ Confirm the existing fork remotes, branch, issue, and PR references before publi
 - A workflow started from the existing UI can run through OMP RPC and produce the same session status, logs, events, and analytics expected by the UI.
 - OMP readiness, malformed/oversized frames, command errors/timeouts, early child exit, abort, and cleanup have deterministic behavior covered by tests using a fake OMP process.
 - Existing session routes and the current runner remain covered; OMP support does not silently change existing users' runtime selection.
-- OMP execution does not silently commit, merge, push, or delete user project work. Resolve the current worktree behavior explicitly before claiming this criterion.
+- OMP execution does not silently commit, merge, push, or delete user project work. Resolve the current worktree behavior explicitly before claiming this criterion is met.
 - Only tested OMP-compatible fork releases are advertised as installable. An upstream tag that has not passed compatibility checks may be shown as informational, but not as an update choice.
 - The docs describe the implemented runtime and no longer point to a nonexistent standalone orchestrator entry point.
 
@@ -85,18 +94,9 @@ Run from the repository root:
 cd _bmad-ui && pnpm run check
 ```
 
-Also run the focused OMP RPC and workflow-route tests added by the PR, plus an OMP-backed smoke test with a configured disposable project. Report which checks were actually run; do not claim a configured end-to-end project test based only on a fake child-process test.
+Also run the focused OMP RPC and workflow-route tests added by the PR, plus an OMP-backed smoke test with a configured disposable project. Report which checks were actually run; do not claim to have run a configured end-to-end project test based only on a fake child-process test.
 
-The `.github/pull_request_template.md` requires the related issue, change type, testing evidence, and checklist. Leave every checkbox honest; no checks have been run for a future PR merely because this brief lists them.
-
-## Decisions to settle before implementation
-
-1. **Runtime selection:** explicit setting (recommended, preserving the current default) or automatic selection. Do not infer this from whether `omp` happens to be on `PATH`.
-2. **Worktree/Git side effects:** the current runner can merge and push successful worktree sessions. Decide whether OMP must never do this, whether it is an explicit opt-in, and whether existing behavior remains unchanged for the current runner.
-3. **Skill aliases and availability:** define whether the app keeps a curated legacy-to-OMP alias map or consumes a runtime-provided skill list. Unsupported skills must fail clearly rather than launching a misleading workflow.
-4. **UI state paths:** specify the app-level configuration for project root and UI state. Do not make the app depend on the profile extension's private layout.
-5. **Compatibility tags:** expose only fork tags that passed the OMP checks. Record the fork tag, exact commit, upstream base tag/commit, and compatibility evidence. Tag naming is still to be agreed.
-6. **Existing upstream proposal:** identify the April issue/PR the user reports, then continue or cross-link that work rather than creating duplicate GitHub artifacts.
+The `.github/pull_request_template.md` requires the related issue, change type, testing evidence, and checklist. Mark each checkbox only when its condition is satisfied; no checks have been run for a future PR merely because this brief lists them.
 
 ## Local reference implementation (not part of this checkout)
 
