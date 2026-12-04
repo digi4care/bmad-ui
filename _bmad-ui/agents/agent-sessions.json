@@ -16190,6 +16190,30 @@
       },
       "error": "Agent process produced no output (0-byte log)",
       "exitCode": -1
+    },
+    "workflow-bmad-shard-doc-1796394360039-1": {
+      "sessionId": "workflow-bmad-shard-doc-1796394360039-1",
+      "storyId": null,
+      "epicId": null,
+      "skill": "bmad-shard-doc",
+      "model": "claude-sonnet-4.6",
+      "status": "failed",
+      "startedAt": "2026-12-04T14:26:00.043Z",
+      "endedAt": "2026-12-04T14:26:00.060Z",
+      "usage": {
+        "requests": 0,
+        "tokensIn": 0,
+        "tokensOut": 0,
+        "tokensCached": 0,
+        "totalTokens": 0
+      },
+      "logPath": "/home/digi4care/projects/bmad-ui/_bmad-ui/agents/logs/workflow-bmad-shard-doc-1796394360039-1.log",
+      "promptPath": "/home/digi4care/projects/bmad-ui/_bmad-ui/agents/logs/workflow-bmad-shard-doc-1796394360039-1.prompt.txt",
+      "command": "copilot --model \"claude-sonnet-4.6\" --allow-all-tools --no-ask-user --no-color --plain-diff -p \"$(cat \"/home/digi4care/projects/bmad-ui/_bmad-ui/agents/logs/workflow-bmad-shard-doc-1796394360039-1.prompt.txt\")\"",
+      "worktreePath": null,
+      "exitCode": 127,
+      "error": "Agent command exited with code 127",
+      "userMessages": []
     }
   }
 }
