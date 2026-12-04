@@ -22,7 +22,6 @@ function createDocsRenderer(docPath: string, catalogPaths: readonly string[]): R
     const slug = token.text
       .toLowerCase()
       .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
-      .replace(/<[^>]*>/g, "")
       .replace(/[`*_~]/g, "")
       .replace(/[^\p{L}\p{N}\s-]/gu, "")
       .trim()
