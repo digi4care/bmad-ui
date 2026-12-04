@@ -19,7 +19,7 @@ All workflow secrets are stored as **direct GitHub Actions repository secrets** 
 
 ## Rotating Application Secrets
 
-Use this procedure to rotate `VERCEL_TOKEN`, `VERCEL_ORG_ID`, or `NPM_ACCESS_TOKEN`.
+Use this procedure to rotate `VERCEL_TOKEN`, `VERCEL_ORG_ID`, or `NPM_ACCESS_TOKEN`. The verification path depends on the secret; a deployment does not validate npm publishing permissions.
 
 **When to use:** Token expired, credential compromised, periodic rotation.
 
@@ -31,7 +31,7 @@ Use this procedure to rotate `VERCEL_TOKEN`, `VERCEL_ORG_ID`, or `NPM_ACCESS_TOK
 
 3. No commit or pull request is needed — only the GitHub Secret value changes.
 
-4. Verify by triggering a workflow run (see [Verification Steps](#verification-steps)).
+4. Verify the rotated secret using the appropriate path below. Do not treat a successful deployment as verification of `NPM_ACCESS_TOKEN`.
 
 ---
 
@@ -109,7 +109,11 @@ Use this procedure to rotate the AES-256 key used to encrypt the Terraform state
 
 ## Verification Steps
 
-After any rotation, confirm the pipeline continues to operate:
+The correct verification path depends on the secret that changed.
+
+### Vercel credentials
+
+After rotating `VERCEL_TOKEN` or `VERCEL_ORG_ID`:
 
 1. Trigger a `workflow_dispatch` run on `deploy.yml`:
 
@@ -119,11 +123,14 @@ After any rotation, confirm the pipeline continues to operate:
 
    Or navigate to **Actions → bmad-ui-deploy → Run workflow**.
 
-2. Watch the run and confirm all jobs succeed: `check-changes`, `infra-deploy` (if infra changed), `deploy`, `deploy-production` (if production).
+2. Confirm the deployment jobs succeed and the preview URL loads the application.
+3. Check workflow logs — secret values must appear as `***` (masked), not plaintext.
 
-3. Confirm the deployed preview URL loads the application correctly.
+### `NPM_ACCESS_TOKEN`
 
-4. Check workflow logs — secret values must appear as `***` (masked), not plaintext.
+`npm whoami --registry=https://registry.npmjs.org` can confirm that a token authenticates, but does not prove that it has write access to this package. The authoritative write-access check is a successful `npm publish` in `.github/workflows/publish.yml`; `deploy.yml` never consumes this token.
+
+The publish workflow runs only for a published GitHub Release. Rotate the token immediately before an already-planned release and treat it as unverified until that release's publish job succeeds. Do not create a release solely to test a token. If the token is compromised, revoke it immediately; the next controlled release is the write-access verification.
 
 ---
 
@@ -131,10 +138,9 @@ After any rotation, confirm the pipeline continues to operate:
 
 ### Rollback a rotated application secret
 
-If a newly rotated secret (e.g., `VERCEL_TOKEN`) breaks the pipeline:
+If a rotated Vercel credential breaks deployment, restore the previous value in **Repository → Settings → Secrets and variables → Actions**, then run `deploy.yml` to confirm recovery.
 
-1. Restore the previous value in **Repository → Settings → Secrets and variables → Actions** (retrieve it from your password manager, or re-activate the old credential in the external service if it has not expired yet).
-2. Trigger a workflow run to confirm recovery.
+If publishing fails after rotating `NPM_ACCESS_TOKEN`, correct or restore the token (only if the previous token is still safe to use), then rerun the failed publish workflow. A successful deployment run does not verify npm package write access.
 
 ### Rollback a rotated `TERRAFORM_STATE_ENCRYPT_KEY`
 

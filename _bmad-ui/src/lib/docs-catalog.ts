@@ -25,17 +25,15 @@ export type DocDetailResponse = {
 const EXTERNAL_SCHEME_REGEX = /^[a-zA-Z][a-zA-Z0-9+.-]*:/
 
 /**
- * Map a link inside a rendered doc to its in-app docs route.
- *
- * Relative Markdown file links resolve against the current doc's repo-relative
- * path and map to the catalog ID (`README.md` → `README`,
- * `docs/troubleshooting.md` → `docs--troubleshooting`), mirroring
- * `_bmad-ui/scripts/server/routes/docs.ts`. Query strings and fragments are
- * preserved. Returns null for links that must stay untouched: external
- * schemes, protocol-relative URLs, same-page fragments, root-absolute paths,
- * and non-Markdown targets.
+ * Map a relative Markdown link to a catalog route or its repository source.
+ * The supplied paths are the current docs catalog, so non-catalog files never
+ * become in-app routes that are guaranteed to 404.
  */
-export function resolveDocLinkHref(docPath: string, href: string): string | null {
+export function resolveDocLinkHref(
+  docPath: string,
+  href: string,
+  catalogPaths: readonly string[] = [],
+): string | null {
   if (!href || href.startsWith("#") || href.startsWith("/")) return null
   if (EXTERNAL_SCHEME_REGEX.test(href)) return null
 
@@ -50,6 +48,7 @@ export function resolveDocLinkHref(docPath: string, href: string): string | null
   for (const segment of target.split("/")) {
     if (segment === "" || segment === ".") continue
     if (segment === "..") {
+      if (segments.length === 0) return null
       segments.pop()
       continue
     }
@@ -57,6 +56,11 @@ export function resolveDocLinkHref(docPath: string, href: string): string | null
   }
   const repoPath = segments.join("/")
   if (!repoPath) return null
+
+  if (!catalogPaths.includes(repoPath)) {
+    const encodedPath = repoPath.split("/").map(encodeURIComponent).join("/")
+    return `https://github.com/digi4care/bmad-ui/blob/main/${encodedPath}${suffix}`
+  }
 
   const id = repoPath.replace(/\.md$/i, "").replaceAll("/", "--")
   return `/docs/${encodeURIComponent(id)}${suffix}`

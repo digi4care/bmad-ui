@@ -12,7 +12,9 @@ const DOCS_BY_ID = {
       "# Development Guide",
       "[Deployment guide](DEPLOYMENT.md)",
       "[Troubleshooting guide](docs/troubleshooting.md)",
+      "[Deployment failures](docs/troubleshooting.md#deployment-failures)",
       "[External guide](https://example.com/guide)",
+      "[Project contributions](.github/CONTRIBUTING.md)",
       "[Setup section](#setup)",
       "## Setup",
     ].join("\n\n"),
@@ -33,13 +35,27 @@ const DOCS_BY_ID = {
       path: "docs/troubleshooting.md",
       description: "",
     },
-    content: "# Troubleshooting Guide",
+    content: [
+      "# Troubleshooting Guide",
+      ...Array.from({ length: 25 }, (_, index) => `Paragraph ${index + 1} above the target heading.`),
+      "## Deployment Failures",
+      "Deployment diagnostics.",
+    ].join("\n\n"),
   },
 }
 
-test("relative guide links navigate to docs routes without changing external or hash links", async ({
+test("relative guide links map safely and cross-document fragments scroll to their heading", async ({
   page,
 }) => {
+  await page.route("**/api/docs", async (route) => {
+    await route.fulfill({
+      json: {
+        docs: Object.values(DOCS_BY_ID).map(({ doc }) => doc),
+        tree: [],
+      },
+    })
+  })
+
   await page.route("**/api/docs/**", async (route) => {
     const docId = new URL(route.request().url()).pathname.split("/").at(-1) ?? ""
     const doc = DOCS_BY_ID[docId as keyof typeof DOCS_BY_ID]
@@ -62,10 +78,23 @@ test("relative guide links navigate to docs routes without changing external or 
     "href",
     "#setup",
   )
+  await expect(page.getByRole("link", { name: "Project contributions" })).toHaveAttribute(
+    "href",
+    "https://github.com/digi4care/bmad-ui/blob/main/.github/CONTRIBUTING.md",
+  )
 
   await page.getByRole("link", { name: "Deployment guide" }).click()
   await expect(page).toHaveURL(/\/docs\/DEPLOYMENT$/)
   await expect(page.locator(".doc-prose").getByRole("heading", { name: "Deployment Guide" })).toBeVisible()
+
+  await page.goto("/docs/DEVELOPMENT")
+  await page.getByRole("link", { name: "Deployment failures" }).click()
+  await expect(page).toHaveURL(/\/docs\/docs--troubleshooting#deployment-failures$/)
+  const targetHeading = page.locator(".doc-prose").getByRole("heading", { name: "Deployment Failures" })
+  await expect(targetHeading).toBeInViewport()
+  await expect
+    .poll(() => page.evaluate(() => window.scrollY))
+    .toBeGreaterThan(0)
 
   await page.goto("/docs/DEVELOPMENT")
   await page.getByRole("link", { name: "Troubleshooting guide" }).click()
@@ -74,3 +103,4 @@ test("relative guide links navigate to docs routes without changing external or 
     page.locator(".doc-prose").getByRole("heading", { name: "Troubleshooting Guide" }),
   ).toBeVisible()
 })
+

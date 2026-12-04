@@ -37,7 +37,7 @@ Always branch from `main`: `git checkout -b feature/your-feature`
 
 ### Submitting a Pull Request
 
-1. Push your branch to this repository ([digi4care/bmad-ui](https://github.com/digi4care/bmad-ui))
+1. Push your branch to your fork (or, if you have write access, directly to this repository).
 2. Open a PR against `main` with a clear title and description
 3. Link related issues: `Closes #123`
 4. Ensure all CI checks pass (TypeScript, Biome lint, build, tests)

@@ -1,26 +1,54 @@
+import { useEffect } from "react"
 import { useQuery } from "@tanstack/react-query"
 import { createRoute, Link, useParams } from "@tanstack/react-router"
 import { marked, Renderer } from "marked"
-import type { DocDetailResponse } from "../lib/docs-catalog"
+import type { DocsListResponse, DocDetailResponse } from "../lib/docs-catalog"
 import { resolveDocLinkHref } from "../lib/docs-catalog"
 import { PageSkeleton, QueryErrorState } from "../lib/loading-states"
 import { apiUrl } from "../lib/mode"
 import { rootRoute } from "./__root"
 
-// Renderer that maps relative Markdown file links to in-app docs routes;
-// all other links keep the default marked rendering (escaping, titles).
-function createDocsRenderer(docPath: string): Renderer {
+function createDocsRenderer(docPath: string, catalogPaths: readonly string[]): Renderer {
   const renderer = new Renderer()
   const defaultLink = renderer.link
+  const defaultHeading = renderer.heading
+  const headingIds = new Map<string, number>()
+
   renderer.link = function (token) {
-    const mapped = resolveDocLinkHref(docPath, token.href)
+    const mapped = resolveDocLinkHref(docPath, token.href, catalogPaths)
     return defaultLink.call(this, mapped === null ? token : { ...token, href: mapped })
+  }
+  renderer.heading = function (token) {
+    const slug = token.text
+      .toLowerCase()
+      .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+      .replace(/<[^>]*>/g, "")
+      .replace(/[`*_~]/g, "")
+      .replace(/[^\p{L}\p{N}\s-]/gu, "")
+      .trim()
+      .replace(/\s+/g, "-")
+      .replace(/-+/g, "-")
+    const count = headingIds.get(slug) ?? 0
+    headingIds.set(slug, count + 1)
+    const id = count === 0 ? slug : `${slug}-${count}`
+    return defaultHeading
+      .call(this, token)
+      .replace(/^<h(\d)(?=[ >])/, `<h$1 id="${id}"`)
   }
   return renderer
 }
 
 function DocDetailPage() {
   const { docId } = useParams({ from: "/docs/$docId" as const })
+
+  const { data: catalog } = useQuery<DocsListResponse>({
+    queryKey: ["docs-list"],
+    queryFn: async () => {
+      const response = await fetch(apiUrl("/api/docs"))
+      if (!response.ok) throw new Error(`Failed to load document catalog: ${response.status}`)
+      return (await response.json()) as DocsListResponse
+    },
+  })
 
   const { data, isLoading, error, refetch } = useQuery<DocDetailResponse>({
     queryKey: ["doc-content", docId],
@@ -32,6 +60,12 @@ function DocDetailPage() {
       return (await response.json()) as DocDetailResponse
     },
   })
+
+  useEffect(() => {
+    if (!data?.content || !window.location.hash) return
+    const id = decodeURIComponent(window.location.hash.slice(1))
+    document.getElementById(id)?.scrollIntoView()
+  }, [docId, data?.content])
 
   if (isLoading) {
     return <PageSkeleton />
@@ -59,8 +93,16 @@ function DocDetailPage() {
 
   const doc = data?.doc
   const htmlContent = data?.content
-    ? String(marked.parse(data.content, { renderer: createDocsRenderer(doc?.path ?? "") }))
+    ? String(
+        marked.parse(data.content, {
+          renderer: createDocsRenderer(
+            doc?.path ?? "",
+            catalog?.docs.map((catalogDoc) => catalogDoc.path) ?? [],
+          ),
+        }),
+      )
     : ""
+
 
   return (
     <main className="screen">

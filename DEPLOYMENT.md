@@ -19,15 +19,16 @@ The workflow (`.github/workflows/deploy.yml`, name: `bmad-ui-deploy`) runs four 
 
 | Job | Condition | Purpose |
 |---|---|---|
-| `check-changes` | Always | Runs quality checks (lint, types, tests, build); detects which paths changed (`infra/vercel/` or `_bmad-ui/`); resolves the target environment |
+| `check-changes` | Always | Runs quality checks (lint, types, tests, build); detects changes under `infra/vercel/` or in `_bmad-ui/`, root `package.json`, and root `pnpm-lock.yaml`; resolves the target environment |
 | `infra-deploy` | Only if `infra/vercel/` changed (or `workflow_dispatch`) | Runs `terraform apply` to provision/update the Vercel project and GitHub repo via Terraform |
-| `deploy` | Only if app or infra changed (and `infra-deploy` did not fail) | Builds the app and creates a Vercel preview deployment |
+| `deploy` | Only if app or infra changed (and `infra-deploy` did not fail) | Builds the app and creates a Vercel deployment |
 | `deploy-production` | Only if `environment == production` AND `deploy` succeeded | Promotes the deployment to the production alias behind the `production` GitHub Environment gate |
 
 ### Deployment Paths
 
-- **Preview** — automatic on every push to `main` (environment: `development`). All CI checks must pass first; a unique Vercel preview URL is posted in the GitHub Actions run summary.
-- **Production** — manual via **Actions → bmad-ui-deploy → Run workflow → environment: production**. Protected by the GitHub Environment gate on the `production` environment.
+- **Preview** — on a push to `main` only when files under `infra/vercel/` or `_bmad-ui/` change, or the root `package.json` or `pnpm-lock.yaml` changes. CI checks must pass before deployment; a unique Vercel preview URL is posted in the GitHub Actions run summary. Other changes on `main` still run the workflow's quality checks but do not deploy.
+- **Manual run** — **Actions → bmad-ui-deploy → Run workflow** accepts either `development` or `production` as the target environment and forces infrastructure and app deployment, regardless of changed paths.
+- **Production** — a manual run selecting `production` promotes the deployment to the production alias, subject to the GitHub Environment gate on `production`.
 
 ## Secrets
 

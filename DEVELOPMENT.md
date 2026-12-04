@@ -7,7 +7,7 @@ This guide covers local development for BMAD UI. No secrets or environment varia
 - **Node.js 24+** — see `_bmad-ui/.nvmrc` and the `engines` field in `_bmad-ui/package.json`
 - **pnpm 10+** — install with `npm install -g pnpm` or `corepack enable && corepack prepare pnpm@latest --activate`
 
-Tool and dependency versions are defined in `_bmad-ui/package.json` and locked in `_bmad-ui/pnpm-lock.yaml`. They are intentionally not duplicated in this document — the package metadata is the single source of truth.
+The repository root has a `package.json` for the published installer package. The app's own `package.json` and `pnpm-lock.yaml` are in `_bmad-ui/`; app commands and dependency management run there.
 
 ## Setup
 
@@ -39,6 +39,14 @@ All commands run from `_bmad-ui`:
 | `pnpm run check:tests` | Vitest unit tests |
 | `pnpm run check:e2e` | Playwright end-to-end tests |
 
+Before the first end-to-end test run, install the Playwright browser binaries:
+
+```bash
+pnpm exec playwright install
+```
+
+On Linux, if Playwright reports missing system dependencies, install them with `pnpm exec playwright install --with-deps`.
+
 ## Quality Checks
 
 Run the full gate before every commit:
@@ -58,20 +66,20 @@ CI enforces the same checks. Code style conventions:
 ## Testing
 
 - Unit tests run with Vitest via `pnpm run check:tests` (passes when no test files exist).
-- End-to-end tests run with Playwright via `pnpm run check:e2e`.
+- End-to-end tests run with Playwright via `pnpm run check:e2e`. After installing dependencies, install the required browser binaries with `pnpm exec playwright install` before running this command.
 
 ## Updating Dependencies
 
-[`npm-check-updates`](https://github.com/raineorshine/npm-check-updates) (NCU) is the only supported route for updating npm/pnpm dependencies in this repository. Do not bump dependency versions by hand-editing `package.json` or with other update tools.
+[`npm-check-updates`](https://github.com/raineorshine/npm-check-updates) (NCU) is the only supported route for updating npm/pnpm dependencies in this repository. Do not bump dependency versions by hand-editing `package.json` or with other update tools. The commands below use `pnpm dlx`, so no global NCU installation is needed.
 
 From `_bmad-ui`:
 
 ```bash
 # Preview available updates (3-day cooldown on freshly published versions)
-ncu --cooldown 3d
+pnpm dlx npm-check-updates --cooldown 3d
 
 # Apply the updates to package.json
-ncu -u --cooldown 3d
+pnpm dlx npm-check-updates -u --cooldown 3d
 
 # Reinstall to update the lockfile
 pnpm install
@@ -96,9 +104,9 @@ If not prompted, run **Extensions: Show Recommended Extensions** from the Comman
 
 Install pnpm: `npm install -g pnpm` or `corepack enable && corepack prepare pnpm@latest --activate`.
 
-### `pnpm install` or `pnpm dev` fails from the repo root
+### Which package directory should I use?
 
-`package.json` and `pnpm-lock.yaml` live in `_bmad-ui/`, not at the repository root. Run `cd _bmad-ui` first.
+Run app development and quality-check commands from `_bmad-ui`, where the app `package.json` defines scripts such as `dev`, `build`, and `check:e2e`, and where the app's `pnpm-lock.yaml` lives. The repository-root `package.json` describes the separately published installer package; it does not define the app scripts.
 
 ### Dev server port conflict
 

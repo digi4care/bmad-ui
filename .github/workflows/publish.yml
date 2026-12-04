@@ -11,6 +11,7 @@ jobs:
   publish:
     runs-on: ubuntu-latest
     name: Publish
+    if: github.event.release.prerelease == false
 
     steps:
       - name: Checkout
