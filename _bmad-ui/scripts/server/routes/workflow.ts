@@ -12,7 +12,7 @@ import {
   SKILL_MODEL_OVERRIDES,
   upsertAnalyticsSession,
   zeroUsage,
-} from "../analytics/index.js";
+} from "../analytics/index.ts";
 import {
   buildAgentCommand,
   buildAutoResolveInstructions,
@@ -22,10 +22,10 @@ import {
   runningSessionProcesses,
   setActiveWorkflowSkill,
   startRuntimeSession,
-} from "../runtime/index.js";
-import { loadStoryDependencies } from "../epics/index.js";
-import { agentsDir, artifactsRoot } from "../paths.js";
-import { parseJsonBody } from "./utils.js";
+} from "../runtime/index.ts";
+import { loadStoryDependencies } from "../epics/index.ts";
+import { agentsDir, artifactsRoot } from "../paths.ts";
+import { parseJsonBody } from "./utils.ts";
 
 const WORKFLOW_STEP_DETAIL_PATH_REGEX =
   /^\/api\/workflow-step\/(planning|solutioning)\/(prd|ux|architecture)$/;

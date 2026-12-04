@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import type { Plugin } from "vite";
-import { generateQualityConfigYaml } from "./server/analytics/index.js";
+import { generateQualityConfigYaml } from "./server/analytics/index.ts";
 import {
 	STORY_WORKFLOW_STEPS,
 	analyticsToRuntimeSession,
@@ -25,7 +25,7 @@ import {
 	readAnalyticsStore,
 	setBuildMode,
 	upsertAnalyticsSession,
-} from "./agent-server";
+} from "./agent-server.ts";
 
 /**
  * Vite plugin that reads project data from _bmad-output and _bmad-ui at

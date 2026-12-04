@@ -4,25 +4,25 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import {
   analyticsToRuntimeSession,
   readAnalyticsStore,
-} from "../analytics/index.js";
+} from "../analytics/index.ts";
 import {
   STORY_WORKFLOW_STEPS,
   deriveStoryStepStateFromStatus,
   loadSprintOverview,
-} from "../sprint/index.js";
+} from "../sprint/index.ts";
 import {
   epicsFile,
   escapeRegExp,
   getStoryContentFromEpics,
   syncEpicStatusInSprintContent,
   findStoryMarkdown,
-} from "../epics/index.js";
+} from "../epics/index.ts";
 import {
   fallbackSummary,
   getCompletedSessionSummary,
   getExternalCliProcesses,
-} from "../logs/index.js";
-import { sprintStatusFile } from "../paths.js";
+} from "../logs/index.ts";
+import { sprintStatusFile } from "../paths.ts";
 
 const MARK_REVIEW_PATH_REGEX = /^\/api\/story\/([^/]+)\/mark-review$/;
 const STORY_DETAIL_PATH_REGEX = /^\/api\/story\/([^/]+)$/;

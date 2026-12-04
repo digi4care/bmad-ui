@@ -4,8 +4,8 @@ import { type ChildProcess, spawn } from "node:child_process"
 import { fileURLToPath } from "node:url"
 import path from "node:path"
 import { defineConfig } from "vitest/config"
-import { attachApi } from "./scripts/agent-server"
-import { staticDataPlugin } from "./scripts/vite-plugin-static-data"
+import { attachApi } from "./scripts/agent-server.ts"
+import { staticDataPlugin } from "./scripts/vite-plugin-static-data.ts"
 
 const __viteConfigDir = path.dirname(fileURLToPath(import.meta.url))
 

@@ -2,9 +2,9 @@ import { existsSync, readFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { z } from "zod";
-import { notesFile } from "../links-notes/notes.js";
-import type { NoteItem } from "../links-notes/notes.js";
-import { readRequestBody } from "./utils.js";
+import { notesFile } from "../links-notes/notes.ts";
+import type { NoteItem } from "../links-notes/notes.ts";
+import { readRequestBody } from "./utils.ts";
 
 const notesPostSchema = z.object({
 	text: z.string(),

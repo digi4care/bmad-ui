@@ -9,7 +9,7 @@ import {
   getEpicIdFromStoryId,
   upsertAnalyticsSession,
   zeroUsage,
-} from "../analytics/index.js";
+} from "../analytics/index.ts";
 import {
   buildAgentCommand,
   createRuntimeSession,
@@ -21,9 +21,9 @@ import {
   setRunningProcess,
   setRunningProcessCanAcceptInput,
   setRunningProcessKind,
-} from "../runtime/index.js";
-import { agentsDir, projectRoot } from "../paths.js";
-import { parseJsonBody } from "./utils.js";
+} from "../runtime/index.ts";
+import { agentsDir, projectRoot } from "../paths.ts";
+import { parseJsonBody } from "./utils.ts";
 
 const ORCHESTRATOR_INPUT_PATH_REGEX = /^\/api\/orchestrator\/input$/;
 

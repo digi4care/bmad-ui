@@ -1,13 +1,9 @@
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { existsSync } from "node:fs";
 import { readFile, readdir } from "node:fs/promises";
 
 // TODO(11.1): Replace inline path resolution with imports from "../paths" once Story 11.1 is merged.
-const __epicParserDirname =
-	typeof __dirname !== "undefined"
-		? __dirname
-		: fileURLToPath(new URL(".", import.meta.url));
+const __epicParserDirname = import.meta.dirname;
 
 const projectRoot = path.resolve(__epicParserDirname, "..", "..", "..", "..");
 const artifactsRoot = path.join(projectRoot, "_bmad-output");

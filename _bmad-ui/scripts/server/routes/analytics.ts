@@ -5,11 +5,11 @@ import {
   buildAnalyticsPayload,
   generateQualityConfigYaml,
   readAnalyticsStore,
-} from "../analytics/index.js";
+} from "../analytics/index.ts";
 import {
   buildLogFromEvents,
   findAllCliEventsJsonl,
-} from "../logs/index.js";
+} from "../logs/index.ts";
 
 export async function handleAnalyticsRoutes(
   requestUrl: URL,

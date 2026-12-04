@@ -6,9 +6,9 @@ import {
   linksFile,
   parseSimpleYamlList,
   serializeLinksYaml,
-} from "../links-notes/links.js";
-import type { LinkItem } from "../links-notes/links.js";
-import { readRequestBody } from "./utils.js";
+} from "../links-notes/links.ts";
+import type { LinkItem } from "../links-notes/links.ts";
+import { readRequestBody } from "./utils.ts";
 
 const linksPostSchema = z.object({
   title: z.string(),

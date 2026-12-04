@@ -1,14 +1,14 @@
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import type { AgentSession, SessionAnalyticsData, TokenUsageData } from "./costing.js";
-import { addUsage, normalizeAnalyticsCosting, zeroUsage } from "./costing.js";
+import type { AgentSession, SessionAnalyticsData, TokenUsageData } from "./costing.ts";
+import { addUsage, normalizeAnalyticsCosting, zeroUsage } from "./costing.ts";
 import {
 	analyticsStorePath,
 	backfillAnalyticsStore,
 	legacyAnalyticsStorePaths,
 	readAnalyticsStore,
-} from "./store.js";
-import { runningSessionProcesses } from "../runtime/index.js";
+} from "./store.ts";
+import { runningSessionProcesses } from "../runtime/index.ts";
 
 export const ANALYTICS_OLD_STYLE_SESSION_REGEX = /^(\d+)-(\d+)-(.+)$/;
 export const ANALYTICS_EPIC_SESSION_REGEX = /^epic-(\d+)-(.+)$/;
