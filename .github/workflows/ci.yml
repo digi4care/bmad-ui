@@ -32,6 +32,9 @@ jobs:
           cache: "pnpm"
           cache-dependency-path: _bmad-ui/pnpm-lock.yaml
 
+      - name: Test npm installer package
+        run: npm test
+
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
         working-directory: _bmad-ui

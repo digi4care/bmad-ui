@@ -12,10 +12,12 @@
  * - skip-completed guard (outcome + agent_active_minutes required)
  */
 
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { parseCLISessionContent } from "./sync-sessions.mjs";
 
-const PROJECT_CWD = "/Users/lorenzogm/lorenzogm/bmad-ui";
+const PROJECT_CWD = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 
 function makeSession(events) {
 	return events.map((e) => JSON.stringify(e)).join("\n");
@@ -308,6 +310,17 @@ describe("parseCLISessionContent — agent_active_minutes", () => {
 });
 
 describe("parseCLISessionContent — project filter", () => {
+	it("accepts sessions whose cwd is exactly this checkout", () => {
+		const result = parseCLISessionContent(
+			"checkout-sid",
+			makeSession([baseStart()]),
+			NON_COMMITTING,
+		);
+
+		expect(result).not.toBeNull();
+		expect(result.session_id).toBe("checkout-sid");
+	});
+
 	it("returns null for sessions from a different project cwd", () => {
 		const content = makeSession([
 			{

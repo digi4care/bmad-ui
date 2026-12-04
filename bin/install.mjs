@@ -43,7 +43,6 @@ const EXCLUDED_SEGMENTS = new Set([
 	"agents",
 	"artifacts",
 	"pnpm-lock.yaml",
-	"pnpm-workspace.yaml",
 	"test-results",
 	".turbo",
 ]);
