@@ -2,8 +2,11 @@ import { existsSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import process from "node:process";
 
-const copilotSessionStateDir = path.join(os.homedir(), ".copilot", "session-state");
+const copilotSessionStateDir = process.env.COPILOT_SESSION_STATE_DIR
+	? path.resolve(process.env.COPILOT_SESSION_STATE_DIR)
+	: path.join(os.homedir(), ".copilot", "session-state");
 const SESSION_TIMESTAMP_REGEX = /(\d{13})$/;
 const SESSION_MATCH_WINDOW_MS = 30_000;
 
