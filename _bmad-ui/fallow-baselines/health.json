@@ -1,0 +1,449 @@
+{
+  "kind": "health",
+  "finding_counts": {
+    "scripts/server/analytics/aggregation.ts": {
+      "complexity_critical": {
+        "count": 1
+      },
+      "complexity_high": {
+        "count": 1
+      },
+      "complexity_moderate": {
+        "count": 1
+      },
+      "crap_critical": {
+        "count": 1
+      },
+      "crap_high": {
+        "count": 2
+      }
+    },
+    "scripts/server/analytics/costing.ts": {
+      "complexity_high": {
+        "count": 1
+      },
+      "crap_high": {
+        "count": 1
+      }
+    },
+    "scripts/server/analytics/store.ts": {
+      "complexity_high": {
+        "count": 2
+      },
+      "complexity_moderate": {
+        "count": 1
+      },
+      "crap_high": {
+        "count": 2
+      }
+    },
+    "scripts/server/epics/parser.ts": {
+      "complexity_moderate": {
+        "count": 1
+      }
+    },
+    "scripts/server/logs/events.ts": {
+      "complexity_critical": {
+        "count": 1
+      },
+      "complexity_high": {
+        "count": 1
+      },
+      "crap_critical": {
+        "count": 1
+      }
+    },
+    "scripts/server/logs/session-detail.ts": {
+      "crap_high": {
+        "count": 1
+      }
+    },
+    "scripts/server/routes/analytics.ts": {
+      "complexity_high": {
+        "count": 1
+      }
+    },
+    "scripts/server/routes/index.ts": {
+      "complexity_moderate": {
+        "count": 1
+      }
+    },
+    "scripts/server/routes/links.ts": {
+      "complexity_critical": {
+        "count": 1
+      }
+    },
+    "scripts/server/routes/notes.ts": {
+      "complexity_high": {
+        "count": 1
+      }
+    },
+    "scripts/server/routes/orchestrator.ts": {
+      "complexity_high": {
+        "count": 1
+      }
+    },
+    "scripts/server/routes/projects.ts": {
+      "complexity_critical": {
+        "count": 1
+      }
+    },
+    "scripts/server/routes/sessions.ts": {
+      "complexity_critical": {
+        "count": 1
+      },
+      "crap_critical": {
+        "count": 1
+      }
+    },
+    "scripts/server/routes/stories.ts": {
+      "complexity_high": {
+        "count": 1
+      }
+    },
+    "scripts/server/routes/workflow.ts": {
+      "complexity_critical": {
+        "count": 1
+      },
+      "crap_critical": {
+        "count": 1
+      }
+    },
+    "scripts/server/runtime/sessions.ts": {
+      "complexity_critical": {
+        "count": 1
+      },
+      "complexity_high": {
+        "count": 1
+      },
+      "crap_critical": {
+        "count": 1
+      },
+      "crap_high": {
+        "count": 1
+      }
+    },
+    "scripts/server/service-security.ts": {
+      "crap_high": {
+        "count": 1
+      }
+    },
+    "scripts/server/service.ts": {
+      "crap_critical": {
+        "count": 3
+      },
+      "crap_high": {
+        "count": 1
+      },
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "scripts/server/sprint/summarize.ts": {
+      "complexity_critical": {
+        "count": 3
+      },
+      "crap_critical": {
+        "count": 2
+      }
+    },
+    "scripts/sync-sessions.mjs": {
+      "complexity_critical": {
+        "count": 3
+      },
+      "complexity_moderate": {
+        "count": 1
+      },
+      "crap_critical": {
+        "count": 3
+      },
+      "crap_high": {
+        "count": 3
+      }
+    },
+    "scripts/vite-plugin-static-data.ts": {
+      "complexity_critical": {
+        "count": 1
+      },
+      "crap_critical": {
+        "count": 1
+      }
+    },
+    "src/app.tsx": {
+      "complexity_critical": {
+        "count": 3
+      },
+      "crap_critical": {
+        "count": 6
+      },
+      "crap_high": {
+        "count": 1
+      },
+      "crap_moderate": {
+        "count": 8
+      }
+    },
+    "src/lib/api.ts": {
+      "crap_critical": {
+        "count": 1
+      }
+    },
+    "src/lib/docs-catalog.ts": {
+      "complexity_moderate": {
+        "count": 1
+      }
+    },
+    "src/lib/loading-states.tsx": {
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "src/lib/sprint-summary.tsx": {
+      "crap_critical": {
+        "count": 1
+      },
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "src/routes/__root.tsx": {
+      "complexity_critical": {
+        "count": 1
+      },
+      "crap_critical": {
+        "count": 3
+      },
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "src/routes/analytics-dashboard.tsx": {
+      "crap_critical": {
+        "count": 1
+      }
+    },
+    "src/routes/analytics-epic-detail.tsx": {
+      "crap_high": {
+        "count": 1
+      }
+    },
+    "src/routes/analytics-epics.tsx": {
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "src/routes/analytics-model-detail.tsx": {
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "src/routes/analytics-models.tsx": {
+      "crap_high": {
+        "count": 1
+      }
+    },
+    "src/routes/analytics-quality.tsx": {
+      "crap_critical": {
+        "count": 2
+      },
+      "crap_high": {
+        "count": 2
+      }
+    },
+    "src/routes/analytics-sessions.tsx": {
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "src/routes/analytics-stories.tsx": {
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "src/routes/analytics-story-detail.tsx": {
+      "crap_high": {
+        "count": 1
+      }
+    },
+    "src/routes/analytics-utils.tsx": {
+      "crap_high": {
+        "count": 1
+      },
+      "crap_moderate": {
+        "count": 2
+      }
+    },
+    "src/routes/board.tsx": {
+      "crap_critical": {
+        "count": 1
+      },
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "src/routes/docs.$docId.tsx": {
+      "crap_critical": {
+        "count": 1
+      },
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "src/routes/docs.tsx": {
+      "crap_high": {
+        "count": 2
+      }
+    },
+    "src/routes/epic.$epicId.tsx": {
+      "complexity_critical": {
+        "count": 3
+      },
+      "crap_critical": {
+        "count": 4
+      },
+      "crap_high": {
+        "count": 2
+      },
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "src/routes/home.tsx": {
+      "complexity_critical": {
+        "count": 1
+      },
+      "complexity_high": {
+        "count": 1
+      },
+      "crap_critical": {
+        "count": 1
+      },
+      "crap_high": {
+        "count": 1
+      },
+      "crap_moderate": {
+        "count": 2
+      }
+    },
+    "src/routes/improvement-workflow.tsx": {
+      "crap_critical": {
+        "count": 1
+      },
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "src/routes/prepare-story.$storyId.tsx": {
+      "complexity_critical": {
+        "count": 1
+      },
+      "crap_critical": {
+        "count": 2
+      },
+      "crap_moderate": {
+        "count": 2
+      }
+    },
+    "src/routes/session.$sessionId.tsx": {
+      "complexity_critical": {
+        "count": 3
+      },
+      "crap_critical": {
+        "count": 4
+      },
+      "crap_high": {
+        "count": 1
+      },
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "src/routes/sessions.tsx": {
+      "crap_high": {
+        "count": 2
+      },
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "src/routes/setup.tsx": {
+      "complexity_critical": {
+        "count": 1
+      },
+      "crap_critical": {
+        "count": 1
+      },
+      "crap_high": {
+        "count": 1
+      },
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "src/routes/story.$storyId.tsx": {
+      "complexity_critical": {
+        "count": 1
+      },
+      "crap_critical": {
+        "count": 2
+      },
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "src/routes/workflow-index.tsx": {
+      "crap_critical": {
+        "count": 1
+      },
+      "crap_high": {
+        "count": 1
+      }
+    },
+    "src/routes/workflow.$phaseId.$stepId.tsx": {
+      "crap_high": {
+        "count": 1
+      },
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "src/routes/workflow.$phaseId.tsx": {
+      "complexity_critical": {
+        "count": 2
+      },
+      "crap_critical": {
+        "count": 2
+      },
+      "crap_moderate": {
+        "count": 1
+      }
+    }
+  },
+  "runtime_coverage_findings": [],
+  "target_keys": [
+    "scripts/server/service.ts:untested risk",
+    "scripts/server/analytics/aggregation.ts:dead code",
+    "src/app.tsx:dead code",
+    "scripts/server/analytics/store.ts:complexity",
+    "scripts/server/paths.ts:dead code",
+    "src/lib/api.ts:high impact",
+    "scripts/server/routes/analytics.ts:complexity",
+    "scripts/server/runtime/state.ts:dead code",
+    "src/routes/__root.tsx:complexity",
+    "scripts/server/sprint/summarize.ts:dead code",
+    "scripts/server/analytics/costing.ts:complexity",
+    "scripts/server/routes/utils.ts:high impact",
+    "scripts/server/routes/projects.ts:complexity",
+    "scripts/server/runtime/sessions.ts:complexity",
+    "scripts/server/logs/events.ts:complexity",
+    "scripts/server/routes/sessions.ts:complexity",
+    "src/routes/epic.$epicId.tsx:complexity",
+    "scripts/server/routes/orchestrator.ts:complexity",
+    "scripts/server/routes/links.ts:complexity",
+    "scripts/server/routes/notes.ts:complexity",
+    "src/routes/session.$sessionId.tsx:complexity",
+    "scripts/vite-plugin-static-data.ts:complexity",
+    "scripts/server/routes/workflow.ts:complexity",
+    "scripts/sync-sessions.mjs:complexity"
+  ]
+}

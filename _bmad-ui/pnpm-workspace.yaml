@@ -25,3 +25,6 @@ minimumReleaseAgeExclude:
   - 'seroval-plugins@1.8.1'
   - 'seroval@1.8.5'
   - 'vite@8.4.1'
+permissions:
+  '@tanstack/react-router':
+    skills: [migrate-from-react-router, react-router, router-query]
