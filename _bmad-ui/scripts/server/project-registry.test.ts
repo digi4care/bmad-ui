@@ -106,4 +106,20 @@ describe("project registry", () => {
     )
     expect(registry.getState().activeProjectId).toBe(projects[2])
   })
+  it("keeps the active project and recents unchanged when persistence fails", async () => {
+    const root = await createTemporaryRoot()
+    const dataDir = join(root, "user-data")
+    const alpha = join(root, "alpha")
+    const beta = join(root, "beta")
+    await Promise.all([mkdir(alpha), mkdir(beta)])
+
+    const registry = createProjectRegistry({ dataDir, now: createClock() })
+    await registry.open(alpha)
+    const previousState = registry.getState()
+    await rm(join(dataDir, "project-registry.json"))
+    await mkdir(join(dataDir, "project-registry.json"))
+
+    await expect(registry.open(beta)).rejects.toMatchObject({ code: "EISDIR" })
+    expect(registry.getState()).toEqual(previousState)
+  })
 })

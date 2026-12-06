@@ -15,6 +15,7 @@ import {
 } from "../analytics/index.ts"
 import { loadStoryDependencies } from "../epics/index.ts"
 import { getProjectPaths } from "../paths.ts"
+import { withProjectTransition } from "../project-registry.ts"
 import {
   buildAgentCommand,
   buildAutoResolveInstructions,
@@ -311,8 +312,7 @@ export async function handleWorkflowRoutes(
   req: IncomingMessage,
   res: ServerResponse
 ): Promise<boolean> {
-  const { artifactsRoot, agentsDir } = getProjectPaths()
-  const runtimeLogsDir = path.join(agentsDir, "logs")
+  const { artifactsRoot } = getProjectPaths()
   if (requestUrl.pathname === "/api/workflow/skip-step" && req.method === "POST") {
     try {
       const rawBody = await parseJsonBody<unknown>(req)
@@ -398,8 +398,11 @@ export async function handleWorkflowRoutes(
   }
 
   if (requestUrl.pathname === "/api/workflow/run-skill" && req.method === "POST") {
-    try {
+    await withProjectTransition(async () => {
+      try {
       ensureRunningProcessStateIsFresh()
+      const { agentsDir } = getProjectPaths()
+      const runtimeLogsDir = path.join(agentsDir, "logs")
 
       const rawBody = await parseJsonBody<unknown>(req)
       const body = workflowRunSkillSchema.parse(rawBody)
@@ -538,10 +541,11 @@ export async function handleWorkflowRoutes(
 
       res.writeHead(202, { "Content-Type": "application/json" })
       res.end(JSON.stringify({ status: "started", sessionId }))
-    } catch (runSkillError) {
-      res.writeHead(500, { "Content-Type": "application/json" })
-      res.end(JSON.stringify({ error: String(runSkillError) }))
-    }
+      } catch (runSkillError) {
+        res.writeHead(500, { "Content-Type": "application/json" })
+        res.end(JSON.stringify({ error: String(runSkillError) }))
+      }
+    })
     return true
   }
 

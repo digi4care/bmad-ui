@@ -28,6 +28,7 @@ export class ProjectRegistry {
   private state: ProjectRegistryState = { activeProjectId: null, recentProjects: [] }
   private loaded = false
   private pendingMutation: Promise<void> = Promise.resolve()
+
   private readonly dataDir: string
   private readonly now: () => Date
   private readonly maxRecentProjects: number
@@ -100,9 +101,15 @@ export class ProjectRegistry {
   private async mutate<T>(operation: () => Promise<T>): Promise<T> {
     await this.load()
     const result = this.pendingMutation.then(async () => {
-      const value = await operation()
-      await this.persist()
-      return value
+      const previousState = this.getState()
+      try {
+        const value = await operation()
+        await this.persist()
+        return value
+      } catch (error) {
+        this.state = previousState
+        throw error
+      }
     })
     this.pendingMutation = result.then(
       () => undefined,
@@ -144,6 +151,21 @@ export class ProjectRegistry {
 
   private requireLoaded() {
     if (!this.loaded) throw new Error("Project registry must be loaded before reading its state")
+  }
+}
+let projectTransition = Promise.resolve()
+
+export async function withProjectTransition<T>(operation: () => Promise<T>): Promise<T> {
+  const previous = projectTransition
+  let release: () => void = () => {}
+  projectTransition = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  await previous
+  try {
+    return await operation()
+  } finally {
+    release()
   }
 }
 
