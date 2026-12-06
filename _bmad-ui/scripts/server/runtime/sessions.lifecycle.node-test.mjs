@@ -299,22 +299,23 @@ describe("launcher and process-tree lifecycle", () => {
       stdio: ["ignore", "pipe", "pipe"],
     })
     const childClosed = once(child, "close")
+    let output = ""
+    let errorOutput = ""
+    serviceProbe.stdout.setEncoding("utf8")
+    serviceProbe.stderr.setEncoding("utf8")
+    serviceProbe.stdout.on("data", (chunk) => {
+      output += chunk
+    })
+    serviceProbe.stderr.on("data", (chunk) => {
+      errorOutput += chunk
+    })
+    const serviceProbeClosed = once(serviceProbe, "close")
 
     try {
       await once(child.stdout, "data")
       await childClosed
       assert.notEqual(child.exitCode, null, "tracked root must have exited")
-      let output = ""
-      let errorOutput = ""
-      serviceProbe.stdout.setEncoding("utf8")
-      serviceProbe.stderr.setEncoding("utf8")
-      serviceProbe.stdout.on("data", (chunk) => {
-        output += chunk
-      })
-      serviceProbe.stderr.on("data", (chunk) => {
-        errorOutput += chunk
-      })
-      const [serviceCode] = await once(serviceProbe, "close")
+      const [serviceCode] = await serviceProbeClosed
       assert.equal(serviceCode, 0, errorOutput)
       assert.match(output, /SNAPSHOT:true/)
 
