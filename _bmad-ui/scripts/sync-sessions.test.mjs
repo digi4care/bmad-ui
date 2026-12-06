@@ -193,7 +193,7 @@ describe("parseCLISessionContent — git_commits and git_pushes", () => {
 					toolName: "bash",
 					arguments: {
 						command:
-							`git -c "user.name=Agent Name" -c 'user.email=agent@example.com' commit -m 'feat'`,
+							`git -c user.name="Agent" -c "user.name=Agent Name" -c 'user.email=agent@example.com' commit -m 'feat'`,
 					},
 				},
 			},
@@ -203,7 +203,7 @@ describe("parseCLISessionContent — git_commits and git_pushes", () => {
 					toolName: "shell",
 					arguments: {
 						command:
-							`git -c "core.sshCommand=ssh -i ~/.ssh/key" -c push.default=current push origin main`,
+							`git -c "core.sshCommand=ssh -i ~/.ssh/key" -c push.default="current" push origin main`,
 					},
 				},
 			},
