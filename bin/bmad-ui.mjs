@@ -4,6 +4,7 @@ import { randomBytes } from "node:crypto"
 import { mkdir, open, readFile, rename, rm, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
+import { acquireStartLock } from "./start-lock.mjs"
 
 const nodeMajor = Number(process.versions.node.split(".")[0])
 if (nodeMajor < 24 || nodeMajor === 25) {
@@ -34,7 +35,18 @@ if (!new Set(["start", "status", "stop"]).has(command)) {
 
 const port = readPort(args)
 
-if (command === "start") await startService()
+if (command === "start") {
+  const startLock = await acquireStartLock(userDirectories.dataDir)
+  if (!startLock) {
+    console.log("BMAD UI is already starting")
+  } else {
+    try {
+      await startService()
+    } finally {
+      await startLock.release()
+    }
+  }
+}
 if (command === "status") await showStatus()
 if (command === "stop") await stopService()
 
