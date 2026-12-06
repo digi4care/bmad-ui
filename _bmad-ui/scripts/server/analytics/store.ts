@@ -5,7 +5,7 @@ import { getProjectPaths } from "../paths.ts"
 import {
   buildMode,
   getRuntimeLogsDir,
-  getRuntimeStatePath,
+  getRuntimeStateReadPath,
   type RuntimeSession,
   type RuntimeState,
 } from "../runtime/index.ts"
@@ -18,8 +18,15 @@ export function getAnalyticsStorePath(): string {
 }
 
 export const analyticsStorePath = getAnalyticsStorePath()
-export const legacyAnalyticsStorePaths: string[] = []
 export const agentSessionsPath = analyticsStorePath
+
+export function getLegacyAnalyticsStorePaths(): string[] {
+  return [path.join(getProjectPaths().projectRoot, "_bmad-ui", "agents", "agent-sessions.json")]
+}
+
+export function getAnalyticsStorePaths(): string[] {
+  return [getAnalyticsStorePath(), ...getLegacyAnalyticsStorePaths()]
+}
 
 export type AnalyticsStore = {
   sessions: Record<string, SessionAnalyticsData>
@@ -84,7 +91,7 @@ export function inferStoryIdFromLogFilename(
 }
 
 export async function parseRuntimeStateRobust(): Promise<RuntimeState | null> {
-  const runtimeStatePath = getRuntimeStatePath()
+  const runtimeStatePath = getRuntimeStateReadPath()
   if (!existsSync(runtimeStatePath)) {
     return null
   }
@@ -141,18 +148,31 @@ export async function parseRuntimeStateRobust(): Promise<RuntimeState | null> {
 }
 
 export async function readAnalyticsStore(): Promise<AnalyticsStore> {
-  const candidatePath =
-    [getAnalyticsStorePath(), ...legacyAnalyticsStorePaths].find((p) => existsSync(p)) || null
-  if (!candidatePath) {
+  const storePaths = getAnalyticsStorePaths().filter((candidatePath) => existsSync(candidatePath))
+  if (storePaths.length === 0) {
     return { sessions: {} }
   }
-  try {
-    const raw = await readFile(candidatePath, "utf8")
-    const parsed = JSON.parse(raw) as {
-      sessions: Record<string, Record<string, unknown>>
-      costing?: AnalyticsCostingData
+  const parsedStores: Array<{
+    sessions: Record<string, Record<string, unknown>>
+    costing?: AnalyticsCostingData
+  }> = []
+  for (const candidatePath of storePaths.reverse()) {
+    try {
+      parsedStores.push(
+        JSON.parse(await readFile(candidatePath, "utf8")) as {
+          sessions: Record<string, Record<string, unknown>>
+          costing?: AnalyticsCostingData
+        }
+      )
+    } catch {
+      // Ignore unreadable sources and retain sessions from the other store.
     }
-    const normalized: Record<string, SessionAnalyticsData> = {}
+  }
+  if (parsedStores.length === 0) return { sessions: {} }
+  const normalized: Record<string, SessionAnalyticsData> = {}
+  let costing: AnalyticsCostingData | undefined
+  for (const parsed of parsedStores) {
+    if (parsed.costing) costing = parsed.costing
     for (const [key, entry] of Object.entries(parsed.sessions ?? {})) {
       // Already in SessionAnalyticsData format (workflow sessions)
       if ("sessionId" in entry && "usage" in entry) {
@@ -180,9 +200,10 @@ export async function readAnalyticsStore(): Promise<AnalyticsStore> {
         },
       }
     }
-    return { sessions: normalized, costing: parsed.costing }
-  } catch {
-    return { sessions: {} }
+  }
+  return {
+    sessions: normalized,
+    costing,
   }
 }
 
@@ -344,11 +365,16 @@ export async function backfillAnalyticsStore(): Promise<void> {
     // ignore
   }
 
-  let logDirFiles: string[] = []
-  try {
-    logDirFiles = await readdir(getRuntimeLogsDir())
-  } catch {
-    // ignore
+  const legacyLogsDir = path.join(getProjectPaths().projectRoot, "_bmad-ui", "agents", "logs")
+  const logFiles: Array<{ filename: string; logPath: string }> = []
+  for (const logDirectory of [getRuntimeLogsDir(), legacyLogsDir]) {
+    try {
+      for (const filename of await readdir(logDirectory)) {
+        logFiles.push({ filename, logPath: path.join(logDirectory, filename) })
+      }
+    } catch {
+      // ignore
+    }
   }
 
   const knownLogPaths = new Set(allSessions.map((s) => s.logPath).filter(Boolean))
@@ -356,11 +382,10 @@ export async function backfillAnalyticsStore(): Promise<void> {
   const ANALYTICS_OLD_STYLE_SESSION_REGEX = /^(\d+)-(\d+)-(.+)$/
   const ANALYTICS_EPIC_SESSION_REGEX = /^epic-(\d+)-(.+)$/
 
-  for (const filename of logDirFiles) {
+  for (const { filename, logPath } of logFiles) {
     if (!filename.endsWith(".log")) {
       continue
     }
-    const logPath = path.join(getRuntimeLogsDir(), filename)
     const sessionId = filename.slice(0, filename.length - 4)
     const existing = store.sessions[sessionId]
     if (existing && existing.usage.requests > 0) {

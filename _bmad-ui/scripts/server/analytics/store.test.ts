@@ -1,0 +1,131 @@
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import os from "node:os"
+import path from "node:path"
+import { afterEach, describe, expect, it } from "vitest"
+import { getActiveProjectRoot, setActiveProjectRoot } from "../project-context.ts"
+import {
+  backfillAnalyticsStore,
+  getAnalyticsStorePath,
+  persistAnalyticsStore,
+  readAnalyticsStore,
+} from "./store.ts"
+
+const originalRoot = getActiveProjectRoot()
+const originalXdgDataHome = process.env.XDG_DATA_HOME
+let tempDirectory: string | null = null
+
+afterEach(async () => {
+  setActiveProjectRoot(originalRoot)
+  if (originalXdgDataHome === undefined) delete process.env.XDG_DATA_HOME
+  else process.env.XDG_DATA_HOME = originalXdgDataHome
+  if (tempDirectory) await rm(tempDirectory, { recursive: true, force: true })
+  tempDirectory = null
+})
+
+function costing(source: string) {
+  return {
+    version: 1,
+    copilotBilling: { primaryUnit: "requests", notes: "", source },
+    subscription: null,
+    totals: { premiumRequests: 0, tokensIn: 0, tokensOut: 0, tokensCached: 0, totalTokens: 0 },
+    ratesUsd: {
+      premiumRequest: null,
+      inputPer1MTokens: null,
+      outputPer1MTokens: null,
+      cachedInputPer1MTokens: null,
+    },
+    estimatedCostUsd: {
+      seatCostPerUserPerMonth: null,
+      fromPremiumRequests: null,
+      fromTokens: null,
+      totalWithKnownRates: null,
+    },
+  }
+}
+
+describe("analytics persistence migration", () => {
+  it("merges legacy project sessions read-only with the OS-backed store", async () => {
+    tempDirectory = await mkdtemp(path.join(os.tmpdir(), "bmad-analytics-"))
+    const projectRoot = path.join(tempDirectory, "project")
+    process.env.XDG_DATA_HOME = path.join(tempDirectory, "user-data")
+    setActiveProjectRoot(projectRoot)
+
+    const legacyPath = path.join(projectRoot, "_bmad-ui", "agents", "agent-sessions.json")
+    await mkdir(path.dirname(legacyPath), { recursive: true })
+    const legacyRaw = JSON.stringify({
+      costing: costing("legacy"),
+      sessions: {
+        legacy: {
+          session_id: "legacy",
+          agent: "old-agent",
+          model: "legacy-model",
+          status: "completed",
+          start_date: "2024-01-01T00:00:00.000Z",
+          premium_requests: 2,
+          tokens: { input: 10, output: 5, total: 15 },
+        },
+        shared: {
+          session_id: "shared",
+          agent: "legacy-agent",
+          model: "legacy-model",
+          tokens: { input: 1, output: 1, total: 2 },
+        },
+      },
+    })
+    await writeFile(legacyPath, legacyRaw)
+
+    expect((await readAnalyticsStore()).costing?.copilotBilling.source).toBe("legacy")
+
+    await persistAnalyticsStore({
+      costing: costing("current"),
+      sessions: {
+        shared: {
+          sessionId: "shared",
+          storyId: null,
+          epicId: null,
+          skill: "new-agent",
+          model: "new-model",
+          status: "completed",
+          startedAt: "2025-01-01T00:00:00.000Z",
+          endedAt: null,
+          usage: { requests: 1, tokensIn: 3, tokensOut: 4, tokensCached: 0, totalTokens: 7 },
+        },
+        current: {
+          sessionId: "current",
+          storyId: null,
+          epicId: null,
+          skill: "new-agent",
+          model: "new-model",
+          status: "completed",
+          startedAt: "2025-01-02T00:00:00.000Z",
+          endedAt: null,
+          usage: { requests: 1, tokensIn: 3, tokensOut: 4, tokensCached: 0, totalTokens: 7 },
+        },
+      },
+    })
+
+    const merged = await readAnalyticsStore()
+    expect(Object.keys(merged.sessions).sort()).toEqual(["current", "legacy", "shared"])
+    expect(merged.sessions.shared?.model).toBe("new-model")
+    expect(merged.costing?.copilotBilling.source).toBe("current")
+    expect(await readFile(legacyPath, "utf8")).toBe(legacyRaw)
+    expect(getAnalyticsStorePath()).toContain(path.join("user-data", "bmad-ui"))
+  })
+  it("backfills sessions from legacy project-local logs without moving the logs", async () => {
+    tempDirectory = await mkdtemp(path.join(os.tmpdir(), "bmad-legacy-logs-"))
+    const projectRoot = path.join(tempDirectory, "project")
+    process.env.XDG_DATA_HOME = path.join(tempDirectory, "user-data")
+    setActiveProjectRoot(projectRoot)
+
+    const legacyLogsDir = path.join(projectRoot, "_bmad-ui", "agents", "logs")
+    const legacyLogPath = path.join(legacyLogsDir, "legacy-cli-session.log")
+    const logContent = "Requests 3\nTokens ↑ 100 • ↓ 50 • 0 (cached)\n"
+    await mkdir(legacyLogsDir, { recursive: true })
+    await writeFile(legacyLogPath, logContent)
+
+    await backfillAnalyticsStore()
+
+    expect((await readAnalyticsStore()).sessions["legacy-cli-session"]?.usage.totalTokens).toBe(150)
+    expect(await readFile(legacyLogPath, "utf8")).toBe(logContent)
+  })
+})

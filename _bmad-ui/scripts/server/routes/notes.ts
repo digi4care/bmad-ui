@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs"
-import { writeFile } from "node:fs/promises"
+import { mkdir, writeFile } from "node:fs/promises"
 import type { IncomingMessage, ServerResponse } from "node:http"
+import path from "node:path"
 import { z } from "zod"
 import type { NoteItem } from "../links-notes/notes.ts"
 import { getNotesFile } from "../links-notes/notes.ts"
@@ -61,6 +62,7 @@ export async function handleNotesRoutes(
         color: color || "teal",
         createdAt: new Date().toISOString(),
       })
+      await mkdir(path.dirname(notesFile), { recursive: true })
       await writeFile(notesFile, JSON.stringify({ notes }, null, 2), "utf8")
       res.writeHead(201, { "Content-Type": "application/json" })
       res.end(JSON.stringify({ notes }))
@@ -89,6 +91,7 @@ export async function handleNotesRoutes(
       }
       if (text !== undefined) notes[idx].text = text
       if (color !== undefined) notes[idx].color = color
+      await mkdir(path.dirname(notesFile), { recursive: true })
       await writeFile(notesFile, JSON.stringify({ notes }, null, 2), "utf8")
       res.writeHead(200, { "Content-Type": "application/json" })
       res.end(JSON.stringify({ notes }))
@@ -114,6 +117,7 @@ export async function handleNotesRoutes(
         notes = parsed.notes ?? []
       }
       notes = notes.filter((n) => n.id !== noteId)
+      await mkdir(path.dirname(notesFile), { recursive: true })
       await writeFile(notesFile, JSON.stringify({ notes }, null, 2), "utf8")
       res.writeHead(200, { "Content-Type": "application/json" })
       res.end(JSON.stringify({ notes }))

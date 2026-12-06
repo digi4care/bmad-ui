@@ -3,12 +3,7 @@ import { readFile } from "node:fs/promises"
 import { runningSessionProcesses } from "../runtime/index.ts"
 import type { AgentSession, SessionAnalyticsData, TokenUsageData } from "./costing.ts"
 import { addUsage, normalizeAnalyticsCosting, zeroUsage } from "./costing.ts"
-import {
-  backfillAnalyticsStore,
-  getAnalyticsStorePath,
-  legacyAnalyticsStorePaths,
-  readAnalyticsStore,
-} from "./store.ts"
+import { backfillAnalyticsStore, getAnalyticsStorePaths, readAnalyticsStore } from "./store.ts"
 
 export const ANALYTICS_OLD_STYLE_SESSION_REGEX = /^(\d+)-(\d+)-(.+)$/
 export const ANALYTICS_EPIC_SESSION_REGEX = /^epic-(\d+)-(.+)$/
@@ -26,25 +21,46 @@ export const SESSION_DEDUP_WINDOW_MS = 5 * 60 * 1000
 export const STALE_SESSION_THRESHOLD_MS = 35 * 60 * 1000
 
 export async function readAgentSessionsFile(): Promise<AgentSession[]> {
-  const candidatePath =
-    [getAnalyticsStorePath(), ...legacyAnalyticsStorePaths].find((p) => existsSync(p)) || null
-  if (!candidatePath) {
-    return []
-  }
-
-  try {
-    const parsed = JSON.parse(await readFile(candidatePath, "utf8")) as {
-      sessions: Record<string, unknown>[] | Record<string, Record<string, unknown>>
+  const sessions = new Map<string | { fallbackId: string }, AgentSession>()
+  const candidatePaths = getAnalyticsStorePaths().reverse()
+  for (const [sourceIndex, candidatePath] of candidatePaths.entries()) {
+    if (!existsSync(candidatePath)) continue
+    try {
+      const parsed = JSON.parse(await readFile(candidatePath, "utf8")) as {
+        sessions: Record<string, unknown>[] | Record<string, Record<string, unknown>>
+      }
+      const entries: Array<[string, Record<string, unknown>]> = Array.isArray(parsed.sessions)
+        ? parsed.sessions.map((entry, index) => [`array-${sourceIndex}-${index}`, entry])
+        : parsed.sessions && typeof parsed.sessions === "object"
+          ? Object.entries(parsed.sessions)
+          : []
+      for (const [sourceKey, entry] of entries) {
+        const session = normalizeToAgentSession(entry)
+        if (Array.isArray(parsed.sessions) && !session.session_id) {
+          sessions.set({ fallbackId: sourceKey }, session)
+          continue
+        }
+        const sessionId = session.session_id || sourceKey
+        sessions.set(sessionId, { ...session, session_id: sessionId })
+      }
+    } catch {
+      // Ignore an unreadable store and continue to the other source.
     }
-    const entries: Record<string, unknown>[] = Array.isArray(parsed.sessions)
-      ? parsed.sessions
-      : parsed.sessions && typeof parsed.sessions === "object"
-        ? Object.values(parsed.sessions)
-        : []
-    return entries.map((entry) => normalizeToAgentSession(entry))
-  } catch {
-    return []
   }
+  const usedSessionIds = new Set(
+    [...sessions.keys()].filter((key): key is string => typeof key === "string")
+  )
+  return [...sessions.entries()].map(([key, session]) => {
+    if (typeof key === "string") return session
+    const baseId = key.fallbackId
+    let sessionId = baseId
+    let suffix = 1
+    while (usedSessionIds.has(sessionId)) {
+      sessionId = `${baseId}-${suffix++}`
+    }
+    usedSessionIds.add(sessionId)
+    return { ...session, session_id: sessionId }
+  })
 }
 
 export function normalizeToAgentSession(entry: Record<string, unknown>): AgentSession {

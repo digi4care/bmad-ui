@@ -4,6 +4,7 @@ import { getStoryDependenciesFile } from "./epics/dependencies.ts"
 import { getEpicsFile } from "./epics/parser.ts"
 import { getLinksFile } from "./links-notes/links.ts"
 import { getNotesFile } from "./links-notes/notes.ts"
+import { getRuntimeLogsDir, getRuntimeStatePath } from "./runtime/state.ts"
 import { getProjectPaths } from "./paths.ts"
 import { resolveProjectDataDirectory } from "./platform-paths.ts"
 import { getActiveProjectRoot, setActiveProjectRoot } from "./project-context.ts"
@@ -24,6 +25,10 @@ describe("active project paths", () => {
       )
       expect(current.agentsDir).toBe(path.join(resolveProjectDataDirectory(alphaRoot), "agents"))
       expect(current.projectDataDirectory).toBe(resolveProjectDataDirectory(alphaRoot))
+      expect(getRuntimeStatePath()).toBe(
+        path.join(current.projectDataDirectory, "agents", "runtime-state.json")
+      )
+      expect(getRuntimeLogsDir()).toBe(path.join(current.projectDataDirectory, "agents", "logs"))
       expect(current.projectDataDirectory).not.toContain(alphaRoot)
       expect(getEpicsFile()).toBe(
         path.join(alphaRoot, "_bmad-output", "planning-artifacts", "epics.md")

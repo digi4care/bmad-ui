@@ -4,11 +4,18 @@ import path from "node:path"
 import { getProjectDataDirectory } from "../project-context.ts"
 
 export function getRuntimeStatePath(): string {
-  return path.join(getProjectDataDirectory(), "runtime-state.json")
+  return path.join(getProjectDataDirectory(), "agents", "runtime-state.json")
 }
 
 export function getRuntimeLogsDir(): string {
-  return path.join(getProjectDataDirectory(), "logs")
+  return path.join(getProjectDataDirectory(), "agents", "logs")
+}
+
+export function getRuntimeStateReadPath(): string {
+  const runtimeStatePath = getRuntimeStatePath()
+  return existsSync(runtimeStatePath)
+    ? runtimeStatePath
+    : path.join(getProjectDataDirectory(), "runtime-state.json")
 }
 
 export const runtimeStatePath = getRuntimeStatePath()
@@ -57,12 +64,12 @@ export async function persistRuntimeState(runtimeState: RuntimeState): Promise<v
 }
 
 export async function readRuntimeStateFile(): Promise<RuntimeState | null> {
-  const runtimeStatePath = getRuntimeStatePath()
-  if (!existsSync(runtimeStatePath)) {
+  const statePath = getRuntimeStateReadPath()
+  if (!existsSync(statePath)) {
     return null
   }
 
-  return JSON.parse(await readFile(runtimeStatePath, "utf8")) as RuntimeState
+  return JSON.parse(await readFile(statePath, "utf8")) as RuntimeState
 }
 
 export function createEmptyRuntimeState(): RuntimeState {
