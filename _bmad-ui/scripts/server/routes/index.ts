@@ -1,49 +1,113 @@
-// biome-ignore lint/performance/noBarrelFile: attachApi coordinator — not a pure re-export barrel
-import type { ViteDevServer } from "vite";
-import { handleOverviewRoutes } from "./overview.ts";
-import { handleSessionRoutes } from "./sessions.ts";
-import { handleOrchestratorRoutes } from "./orchestrator.ts";
-import { handleStoriesRoutes } from "./stories.ts";
-import { handleEpicsRoutes } from "./epics.ts";
-import { handleAnalyticsRoutes } from "./analytics.ts";
-import { handleWorkflowRoutes } from "./workflow.ts";
-import { handleDocsRoutes } from "./docs.ts";
-import { handleLinksRoutes } from "./links.ts";
-import { handleNotesRoutes } from "./notes.ts";
+// biome-ignore-all lint/performance/noBarrelFile: This API coordinator retains exports required by existing callers.
+import type { IncomingMessage, ServerResponse } from "node:http"
+import type { ViteDevServer } from "vite"
+import { HarnessRegistry } from "../harness-registry.ts"
+import { getActiveProjectRoot } from "../project-context.ts"
+import type { ProjectRegistry } from "../project-registry.ts"
+import type { ServiceSecurity } from "../service-security.ts"
+import { handleAnalyticsRoutes } from "./analytics.ts"
+import { handleDocsRoutes } from "./docs.ts"
+import { handleEpicsRoutes } from "./epics.ts"
+import {
+  type HarnessConnectionCheck,
+  type HarnessRegistryPort,
+  handleHarnessRoutes,
+} from "./harnesses.ts"
+import { handleLinksRoutes } from "./links.ts"
+import { handleNotesRoutes } from "./notes.ts"
+import { handleOrchestratorRoutes } from "./orchestrator.ts"
+import { handleOverviewRoutes } from "./overview.ts"
+import { handleProjectRoutes } from "./projects.ts"
+import { handleSessionRoutes } from "./sessions.ts"
+import { handleStoriesRoutes } from "./stories.ts"
+import { handleWorkflowRoutes } from "./workflow.ts"
+
+const defaultHarnessRegistry = new HarnessRegistry()
+export interface ApiRequestOptions {
+  security?: ServiceSecurity
+  projectRegistry?: ProjectRegistry
+  harnessRegistry?: HarnessRegistryPort
+  harnessConnectionCheck?: HarnessConnectionCheck
+}
+
+export async function handleApiRequest(
+  requestUrl: URL,
+  req: IncomingMessage,
+  res: ServerResponse,
+  { security, projectRegistry, harnessRegistry, harnessConnectionCheck }: ApiRequestOptions = {}
+): Promise<boolean> {
+  if (!requestUrl.pathname.startsWith("/api/")) return false
+
+  if (security) {
+    const authorization = security.authorize(req)
+    if (!authorization.authorized) {
+      res.writeHead(authorization.status, { "Content-Type": "application/json" })
+      res.end(JSON.stringify({ error: authorization.error }))
+      return true
+    }
+
+    if (requestUrl.pathname === "/api/browser-session" && req.method === "GET") {
+      const session = security.createBrowserSession()
+      res.writeHead(200, {
+        "Cache-Control": "no-store",
+        "Content-Type": "application/json",
+        "Set-Cookie": session.cookieHeader,
+      })
+      res.end(JSON.stringify(session.payload))
+      return true
+    }
+  }
+
+  if (
+    await handleHarnessRoutes(
+      requestUrl,
+      req,
+      res,
+      harnessRegistry ?? defaultHarnessRegistry,
+      harnessConnectionCheck
+    )
+  )
+    return true
+  if (projectRegistry && (await handleProjectRoutes(requestUrl, req, res, projectRegistry)))
+    return true
+
+  if (projectRegistry && !getActiveProjectRoot()) {
+    res.writeHead(409, { "Content-Type": "application/json" })
+    res.end(JSON.stringify({ error: "Open a project before using the workspace API" }))
+    return true
+  }
+  if (await handleOverviewRoutes(requestUrl, req, res)) return true
+  if (await handleSessionRoutes(requestUrl, req, res)) return true
+  if (await handleOrchestratorRoutes(requestUrl, req, res)) return true
+  if (await handleStoriesRoutes(requestUrl, req, res)) return true
+  if (await handleEpicsRoutes(requestUrl, req, res)) return true
+  if (await handleAnalyticsRoutes(requestUrl, req, res)) return true
+  if (await handleWorkflowRoutes(requestUrl, req, res)) return true
+  if (await handleDocsRoutes(requestUrl, req, res)) return true
+  if (await handleLinksRoutes(requestUrl, req, res)) return true
+  if (await handleNotesRoutes(requestUrl, req, res)) return true
+
+  res.writeHead(404, { "Content-Type": "application/json" })
+  res.end(JSON.stringify({ error: "not found" }))
+  return true
+}
 
 export function attachApi(server: ViteDevServer): void {
   server.middlewares.use((req, res, next) => {
-    const requestPromise = (async () => {
-      if (!req.url?.startsWith("/api/")) {
-        next();
-        return;
-      }
+    if (!req.url?.startsWith("/api/")) {
+      next()
+      return
+    }
 
-      const requestUrl = new URL(req.url, "http://localhost");
-
-      if (await handleOverviewRoutes(requestUrl, req, res)) return;
-      if (await handleSessionRoutes(requestUrl, req, res)) return;
-      if (await handleOrchestratorRoutes(requestUrl, req, res)) return;
-      if (await handleStoriesRoutes(requestUrl, req, res)) return;
-      if (await handleEpicsRoutes(requestUrl, req, res)) return;
-      if (await handleAnalyticsRoutes(requestUrl, req, res)) return;
-      if (await handleWorkflowRoutes(requestUrl, req, res)) return;
-      if (await handleDocsRoutes(requestUrl, req, res)) return;
-      if (await handleLinksRoutes(requestUrl, req, res)) return;
-      if (await handleNotesRoutes(requestUrl, req, res)) return;
-
-      res.writeHead(404, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ error: "not found" }));
-    })();
-
-    requestPromise.catch((error) => {
-      if (res.headersSent) return;
-      res.writeHead(500, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ error: String(error) }));
-    });
-  });
+    const requestUrl = new URL(req.url, "http://localhost")
+    void handleApiRequest(requestUrl, req, res).catch((error) => {
+      if (res.headersSent) return
+      res.writeHead(500, { "Content-Type": "application/json" })
+      res.end(JSON.stringify({ error: String(error) }))
+    })
+  })
 }
 
-export { buildDocDetailPayload, buildDocsListPayload } from "./docs.ts";
-export { buildOverviewPayload } from "./overview.ts";
-export { buildWorkflowStepDetailPayload } from "./workflow.ts";
+export { buildDocDetailPayload, buildDocsListPayload } from "./docs.ts"
+export { buildOverviewPayload } from "./overview.ts"
+export { buildWorkflowStepDetailPayload } from "./workflow.ts"

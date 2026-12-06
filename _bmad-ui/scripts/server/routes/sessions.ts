@@ -1,81 +1,77 @@
-import { mkdir, writeFile } from "node:fs/promises";
-import path from "node:path";
-import type { IncomingMessage, ServerResponse } from "node:http";
-import { z } from "zod";
+import { mkdir, writeFile } from "node:fs/promises"
+import type { IncomingMessage, ServerResponse } from "node:http"
+import path from "node:path"
+import { z } from "zod"
 import {
   analyticsToRuntimeSession,
+  persistSessionAnalytics,
   readAnalyticsStore,
   sessionToAnalyticsUpdate,
   upsertAnalyticsSession,
-  persistSessionAnalytics,
-} from "../analytics/index.ts";
+} from "../analytics/index.ts"
+import { loadStoryDependencies } from "../epics/index.ts"
+import { buildSessionDetailPayload, readOptionalTextFile } from "../logs/index.ts"
+import { getProjectPaths } from "../paths.ts"
 import {
   buildAgentCommand,
+  ensureRunningProcessStateIsFresh,
   markZombieAnalyticsSessionsFailed,
+  resetRunningProcessState,
   runningProcess,
   runningSessionProcesses,
-  resetRunningProcessState,
   startRuntimeSession,
-  ensureRunningProcessStateIsFresh,
-} from "../runtime/index.ts";
-import {
-  buildSessionDetailPayload,
-  readOptionalTextFile,
-} from "../logs/index.ts";
-import { loadStoryDependencies } from "../epics/index.ts";
-import { agentsDir } from "../paths.ts";
-import { parseJsonBody } from "./utils.ts";
+} from "../runtime/index.ts"
+import { parseJsonBody } from "./utils.ts"
 
-const SESSION_DETAIL_PATH_REGEX = /^\/api\/session\/([^/]+)$/;
-const SESSION_EVENTS_PATH_REGEX = /^\/api\/events\/session\/([^/]+)$/;
-const SESSION_INPUT_PATH_REGEX = /^\/api\/session\/([^/]+)\/input$/;
-const SESSION_START_PATH_REGEX = /^\/api\/session\/([^/]+)\/start$/;
-const SESSION_ABORT_PATH_REGEX = /^\/api\/session\/([^/]+)\/abort$/;
+const SESSION_DETAIL_PATH_REGEX = /^\/api\/session\/([^/]+)$/
+const SESSION_EVENTS_PATH_REGEX = /^\/api\/events\/session\/([^/]+)$/
+const SESSION_INPUT_PATH_REGEX = /^\/api\/session\/([^/]+)\/input$/
+const SESSION_START_PATH_REGEX = /^\/api\/session\/([^/]+)\/start$/
+const SESSION_ABORT_PATH_REGEX = /^\/api\/session\/([^/]+)\/abort$/
 
-const runtimeLogsDir = path.join(agentsDir, "logs");
-
-const sessionInputSchema = z.object({ message: z.string().optional() });
+const sessionInputSchema = z.object({ message: z.string().optional() })
 
 export async function handleSessionRoutes(
   requestUrl: URL,
   req: IncomingMessage,
-  res: ServerResponse,
+  res: ServerResponse
 ): Promise<boolean> {
-  const sessionDetailMatch = SESSION_DETAIL_PATH_REGEX.exec(requestUrl.pathname);
+  const runtimeLogsDir = path.join(getProjectPaths().agentsDir, "logs")
+  const sessionDetailMatch = SESSION_DETAIL_PATH_REGEX.exec(requestUrl.pathname)
   if (sessionDetailMatch && req.method === "GET") {
     try {
-      const sessionId = decodeURIComponent(sessionDetailMatch[1]);
+      const sessionId = decodeURIComponent(sessionDetailMatch[1])
       const payload = await buildSessionDetailPayload(sessionId, {
         readAnalyticsStore,
         markZombiesFailed: markZombieAnalyticsSessionsFailed,
         upsertSession: upsertAnalyticsSession,
         analyticsToRuntimeSession,
-      });
+      })
       if (!payload) {
-        res.writeHead(404, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ error: `session not found: ${sessionId}` }));
-        return true;
+        res.writeHead(404, { "Content-Type": "application/json" })
+        res.end(JSON.stringify({ error: `session not found: ${sessionId}` }))
+        return true
       }
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify(payload));
+      res.writeHead(200, { "Content-Type": "application/json" })
+      res.end(JSON.stringify(payload))
     } catch (sessionError) {
-      res.writeHead(500, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ error: String(sessionError) }));
+      res.writeHead(500, { "Content-Type": "application/json" })
+      res.end(JSON.stringify({ error: String(sessionError) }))
     }
-    return true;
+    return true
   }
 
-  const sessionEventsMatch = SESSION_EVENTS_PATH_REGEX.exec(requestUrl.pathname);
+  const sessionEventsMatch = SESSION_EVENTS_PATH_REGEX.exec(requestUrl.pathname)
   if (sessionEventsMatch && req.method === "GET") {
-    const sessionId = decodeURIComponent(sessionEventsMatch[1]);
+    const sessionId = decodeURIComponent(sessionEventsMatch[1])
 
     res.writeHead(200, {
       "Content-Type": "text/event-stream",
       "Cache-Control": "no-cache, no-transform",
       Connection: "keep-alive",
-    });
+    })
 
-    let lastPayload = "";
+    let lastPayload = ""
 
     const push = async () => {
       try {
@@ -84,191 +80,185 @@ export async function handleSessionRoutes(
           markZombiesFailed: markZombieAnalyticsSessionsFailed,
           upsertSession: upsertAnalyticsSession,
           analyticsToRuntimeSession,
-        });
+        })
         if (!payload) {
           res.write(
-            `event: missing\ndata: ${JSON.stringify({ error: `session not found: ${sessionId}` })}\n\n`,
-          );
-          return;
+            `event: missing\ndata: ${JSON.stringify({ error: `session not found: ${sessionId}` })}\n\n`
+          )
+          return
         }
-        const nextPayload = JSON.stringify(payload);
+        const nextPayload = JSON.stringify(payload)
         if (nextPayload !== lastPayload) {
-          lastPayload = nextPayload;
-          res.write(`data: ${nextPayload}\n\n`);
+          lastPayload = nextPayload
+          res.write(`data: ${nextPayload}\n\n`)
         }
       } catch (error) {
-        res.write(
-          `event: error\ndata: ${JSON.stringify({ error: String(error) })}\n\n`,
-        );
+        res.write(`event: error\ndata: ${JSON.stringify({ error: String(error) })}\n\n`)
       }
-    };
+    }
 
-    await push();
-    const interval = setInterval(push, 1000);
-    req.on("close", () => clearInterval(interval));
+    await push()
+    const interval = setInterval(push, 1000)
+    req.on("close", () => clearInterval(interval))
 
-    return true;
+    return true
   }
 
-  const sessionInputMatch = SESSION_INPUT_PATH_REGEX.exec(requestUrl.pathname);
+  const sessionInputMatch = SESSION_INPUT_PATH_REGEX.exec(requestUrl.pathname)
   if (sessionInputMatch && req.method === "POST") {
     try {
-      const sessionId = decodeURIComponent(sessionInputMatch[1]);
-      const rawBody = await parseJsonBody<unknown>(req);
-      const body = sessionInputSchema.parse(rawBody);
-      const message = body.message?.trim() || "";
+      const sessionId = decodeURIComponent(sessionInputMatch[1])
+      const rawBody = await parseJsonBody<unknown>(req)
+      const body = sessionInputSchema.parse(rawBody)
+      const message = body.message?.trim() || ""
 
       if (!message) {
-        res.writeHead(400, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ error: "message is required" }));
-        return true;
+        res.writeHead(400, { "Content-Type": "application/json" })
+        res.end(JSON.stringify({ error: "message is required" }))
+        return true
       }
 
-      const inputStore = await readAnalyticsStore();
-      const inputAnalyticsSession = inputStore.sessions[sessionId];
+      const inputStore = await readAnalyticsStore()
+      const inputAnalyticsSession = inputStore.sessions[sessionId]
 
       if (!inputAnalyticsSession) {
-        res.writeHead(404, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ error: `session not found: ${sessionId}` }));
-        return true;
+        res.writeHead(404, { "Content-Type": "application/json" })
+        res.end(JSON.stringify({ error: `session not found: ${sessionId}` }))
+        return true
       }
 
-      const session = analyticsToRuntimeSession(inputAnalyticsSession);
+      const session = analyticsToRuntimeSession(inputAnalyticsSession)
 
-      const processForSession = runningSessionProcesses.get(sessionId);
+      const processForSession = runningSessionProcesses.get(sessionId)
       if (!processForSession?.stdin || processForSession.stdin.destroyed) {
         const followUpPromptPath = (session.promptPath || "").replace(
           /\.md$/,
-          `-followup-${Date.now()}.md`,
-        );
-        const originalPrompt = await readOptionalTextFile(session.promptPath);
+          `-followup-${Date.now()}.md`
+        )
+        const originalPrompt = await readOptionalTextFile(session.promptPath)
         const followUpContent = [
-          originalPrompt
-            ? `Previous prompt context:\n${originalPrompt}\n\n---\n`
-            : "",
+          originalPrompt ? `Previous prompt context:\n${originalPrompt}\n\n---\n` : "",
           `Follow-up instruction:\n${message}`,
-        ].join("");
+        ].join("")
         await mkdir(path.dirname(followUpPromptPath || runtimeLogsDir), {
           recursive: true,
-        });
-        await writeFile(followUpPromptPath, followUpContent, "utf8");
+        })
+        await writeFile(followUpPromptPath, followUpContent, "utf8")
 
         const userMessage = {
           id: `msg-${Date.now()}`,
           text: message,
           sentAt: new Date().toISOString(),
-        };
-        session.userMessages = session.userMessages || [];
-        session.userMessages.push(userMessage);
+        }
+        session.userMessages = session.userMessages || []
+        session.userMessages.push(userMessage)
 
-        session.promptPath = followUpPromptPath;
-        session.command = buildAgentCommand(session.model, followUpPromptPath);
-        session.status = "planned";
-        session.exitCode = null;
-        session.error = null;
-        session.endedAt = null;
-        await upsertAnalyticsSession(sessionToAnalyticsUpdate(session));
+        session.promptPath = followUpPromptPath
+        session.command = buildAgentCommand(session.model, followUpPromptPath)
+        session.status = "planned"
+        session.exitCode = null
+        session.error = null
+        session.endedAt = null
+        await upsertAnalyticsSession(sessionToAnalyticsUpdate(session))
 
         try {
           await startRuntimeSession(session, {
             upsertSession: upsertAnalyticsSession,
             toAnalyticsUpdate: sessionToAnalyticsUpdate,
             persistSessionAnalytics,
-          });
+          })
         } catch (restartError) {
-          session.status = "failed";
-          session.error = `Failed to restart session: ${String(restartError)}`;
-          session.endedAt = new Date().toISOString();
-          await upsertAnalyticsSession(sessionToAnalyticsUpdate(session));
-          res.writeHead(500, { "Content-Type": "application/json" });
-          res.end(JSON.stringify({ error: session.error }));
-          return true;
+          session.status = "failed"
+          session.error = `Failed to restart session: ${String(restartError)}`
+          session.endedAt = new Date().toISOString()
+          await upsertAnalyticsSession(sessionToAnalyticsUpdate(session))
+          res.writeHead(500, { "Content-Type": "application/json" })
+          res.end(JSON.stringify({ error: session.error }))
+          return true
         }
 
-        res.writeHead(202, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ status: "restarted", message: userMessage }));
-        return true;
+        res.writeHead(202, { "Content-Type": "application/json" })
+        res.end(JSON.stringify({ status: "restarted", message: userMessage }))
+        return true
       }
 
       const userMessage = {
         id: `msg-${Date.now()}`,
         text: message,
         sentAt: new Date().toISOString(),
-      };
+      }
 
-      session.userMessages = session.userMessages || [];
-      session.userMessages.push(userMessage);
-      await upsertAnalyticsSession(sessionToAnalyticsUpdate(session));
+      session.userMessages = session.userMessages || []
+      session.userMessages.push(userMessage)
+      await upsertAnalyticsSession(sessionToAnalyticsUpdate(session))
 
       await writeFile(session.logPath, `\n[user] ${message}\n`, {
         encoding: "utf8",
         flag: "a",
-      });
+      })
 
-      processForSession.stdin.write(`${message}\n`);
+      processForSession.stdin.write(`${message}\n`)
 
-      res.writeHead(202, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ status: "sent", message: userMessage }));
+      res.writeHead(202, { "Content-Type": "application/json" })
+      res.end(JSON.stringify({ status: "sent", message: userMessage }))
     } catch (sessionInputError) {
-      res.writeHead(500, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ error: String(sessionInputError) }));
+      res.writeHead(500, { "Content-Type": "application/json" })
+      res.end(JSON.stringify({ error: String(sessionInputError) }))
     }
-    return true;
+    return true
   }
 
-  const sessionStartMatch = SESSION_START_PATH_REGEX.exec(requestUrl.pathname);
+  const sessionStartMatch = SESSION_START_PATH_REGEX.exec(requestUrl.pathname)
   if (sessionStartMatch && req.method === "POST") {
     try {
-      ensureRunningProcessStateIsFresh();
+      ensureRunningProcessStateIsFresh()
 
-      const sessionId = decodeURIComponent(sessionStartMatch[1]);
-      const startStore = await readAnalyticsStore();
-      const startAnalyticsSession = startStore.sessions[sessionId];
+      const sessionId = decodeURIComponent(sessionStartMatch[1])
+      const startStore = await readAnalyticsStore()
+      const startAnalyticsSession = startStore.sessions[sessionId]
 
       if (!startAnalyticsSession) {
-        res.writeHead(404, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ error: `session not found: ${sessionId}` }));
-        return true;
+        res.writeHead(404, { "Content-Type": "application/json" })
+        res.end(JSON.stringify({ error: `session not found: ${sessionId}` }))
+        return true
       }
 
-      const session = analyticsToRuntimeSession(startAnalyticsSession);
+      const session = analyticsToRuntimeSession(startAnalyticsSession)
 
       if (runningSessionProcesses.size > 0) {
-        const deps = loadStoryDependencies();
-        const newStoryId = session.storyId ?? null;
+        const deps = loadStoryDependencies()
+        const newStoryId = session.storyId ?? null
 
-        const runningStoryIds = new Set<string>();
+        const runningStoryIds = new Set<string>()
         for (const [runId, runSess] of Object.entries(startStore.sessions)) {
           if (runningSessionProcesses.has(runId) && runSess.storyId) {
-            runningStoryIds.add(runSess.storyId);
+            runningStoryIds.add(runSess.storyId)
           }
         }
 
         const hasConflict =
           newStoryId !== null &&
           [...runningStoryIds].some((runningId) => {
-            const newDeps = deps[newStoryId] ?? [];
-            const runningDeps = deps[runningId] ?? [];
-            return (
-              newDeps.includes(runningId) || runningDeps.includes(newStoryId)
-            );
-          });
+            const newDeps = deps[newStoryId] ?? []
+            const runningDeps = deps[runningId] ?? []
+            return newDeps.includes(runningId) || runningDeps.includes(newStoryId)
+          })
 
         if (hasConflict) {
-          res.writeHead(409, { "Content-Type": "application/json" });
-          res.end(JSON.stringify({ error: "another orchestrator task is running" }));
-          return true;
+          res.writeHead(409, { "Content-Type": "application/json" })
+          res.end(JSON.stringify({ error: "another orchestrator task is running" }))
+          return true
         }
       }
 
       if (session.status !== "planned") {
-        res.writeHead(409, { "Content-Type": "application/json" });
+        res.writeHead(409, { "Content-Type": "application/json" })
         res.end(
           JSON.stringify({
             error: `session cannot be started from status ${session.status}`,
-          }),
-        );
-        return true;
+          })
+        )
+        return true
       }
 
       try {
@@ -276,65 +266,65 @@ export async function handleSessionRoutes(
           upsertSession: upsertAnalyticsSession,
           toAnalyticsUpdate: sessionToAnalyticsUpdate,
           persistSessionAnalytics,
-        });
+        })
       } catch (worktreeError) {
-        session.status = "failed";
-        session.error = `Failed to start session: ${String(worktreeError)}`;
-        session.endedAt = new Date().toISOString();
-        await upsertAnalyticsSession(sessionToAnalyticsUpdate(session));
-        res.writeHead(500, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ error: session.error }));
-        return true;
+        session.status = "failed"
+        session.error = `Failed to start session: ${String(worktreeError)}`
+        session.endedAt = new Date().toISOString()
+        await upsertAnalyticsSession(sessionToAnalyticsUpdate(session))
+        res.writeHead(500, { "Content-Type": "application/json" })
+        res.end(JSON.stringify({ error: session.error }))
+        return true
       }
 
-      res.writeHead(202, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ status: "started", sessionId }));
+      res.writeHead(202, { "Content-Type": "application/json" })
+      res.end(JSON.stringify({ status: "started", sessionId }))
     } catch (sessionStartError) {
-      res.writeHead(500, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ error: String(sessionStartError) }));
+      res.writeHead(500, { "Content-Type": "application/json" })
+      res.end(JSON.stringify({ error: String(sessionStartError) }))
     }
-    return true;
+    return true
   }
 
-  const sessionAbortMatch = SESSION_ABORT_PATH_REGEX.exec(requestUrl.pathname);
+  const sessionAbortMatch = SESSION_ABORT_PATH_REGEX.exec(requestUrl.pathname)
   if (sessionAbortMatch && req.method === "POST") {
     try {
-      const sessionId = decodeURIComponent(sessionAbortMatch[1]);
-      const abortStore = await readAnalyticsStore();
-      const abortAnalyticsSession = abortStore.sessions[sessionId];
+      const sessionId = decodeURIComponent(sessionAbortMatch[1])
+      const abortStore = await readAnalyticsStore()
+      const abortAnalyticsSession = abortStore.sessions[sessionId]
 
       if (!abortAnalyticsSession) {
-        res.writeHead(404, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ error: `session not found: ${sessionId}` }));
-        return true;
+        res.writeHead(404, { "Content-Type": "application/json" })
+        res.end(JSON.stringify({ error: `session not found: ${sessionId}` }))
+        return true
       }
 
-      const session = analyticsToRuntimeSession(abortAnalyticsSession);
+      const session = analyticsToRuntimeSession(abortAnalyticsSession)
 
-      const processForSession = runningSessionProcesses.get(sessionId);
+      const processForSession = runningSessionProcesses.get(sessionId)
       if (processForSession) {
-        runningSessionProcesses.delete(sessionId);
+        runningSessionProcesses.delete(sessionId)
         if (runningProcess === processForSession) {
-          resetRunningProcessState();
+          resetRunningProcessState()
         }
-        processForSession.kill();
+        processForSession.kill()
       }
 
-      session.status = "cancelled";
-      session.error = "Cancelled by user";
-      session.endedAt = new Date().toISOString();
-      session.exitCode = session.exitCode ?? -1;
-      await upsertAnalyticsSession(sessionToAnalyticsUpdate(session));
-      await persistSessionAnalytics(session);
+      session.status = "cancelled"
+      session.error = "Cancelled by user"
+      session.endedAt = new Date().toISOString()
+      session.exitCode = session.exitCode ?? -1
+      await upsertAnalyticsSession(sessionToAnalyticsUpdate(session))
+      await persistSessionAnalytics(session)
 
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ status: "aborted", sessionId }));
+      res.writeHead(200, { "Content-Type": "application/json" })
+      res.end(JSON.stringify({ status: "aborted", sessionId }))
     } catch (sessionAbortError) {
-      res.writeHead(500, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ error: String(sessionAbortError) }));
+      res.writeHead(500, { "Content-Type": "application/json" })
+      res.end(JSON.stringify({ error: String(sessionAbortError) }))
     }
-    return true;
+    return true
   }
 
-  return false;
+  return false
 }
