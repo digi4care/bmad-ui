@@ -4,7 +4,7 @@ import type { ViteDevServer } from "vite"
 import { HarnessRegistry } from "../harness-registry.ts"
 import { getActiveProjectRoot } from "../project-context.ts"
 import type { ProjectRegistry } from "../project-registry.ts"
-import type { ServiceSecurity } from "../service-security.ts"
+import { BrowserSessionCapacityError, type ServiceSecurity } from "../service-security.ts"
 import { handleAnalyticsRoutes } from "./analytics.ts"
 import { handleDocsRoutes } from "./docs.ts"
 import { handleEpicsRoutes } from "./epics.ts"
@@ -47,13 +47,19 @@ export async function handleApiRequest(
     }
 
     if (requestUrl.pathname === "/api/browser-session" && req.method === "GET") {
-      const session = security.createBrowserSession()
-      res.writeHead(200, {
-        "Cache-Control": "no-store",
-        "Content-Type": "application/json",
-        "Set-Cookie": session.cookieHeader,
-      })
-      res.end(JSON.stringify(session.payload))
+      try {
+        const session = security.createBrowserSession(req.headers.cookie)
+        res.writeHead(200, {
+          "Cache-Control": "no-store",
+          "Content-Type": "application/json",
+          "Set-Cookie": session.cookieHeader,
+        })
+        res.end(JSON.stringify(session.payload))
+      } catch (error) {
+        if (!(error instanceof BrowserSessionCapacityError)) throw error
+        res.writeHead(503, { "Cache-Control": "no-store", "Content-Type": "application/json" })
+        res.end(JSON.stringify({ error: error.message }))
+      }
       return true
     }
   }

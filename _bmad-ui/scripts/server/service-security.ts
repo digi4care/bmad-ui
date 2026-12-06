@@ -19,6 +19,15 @@ export interface ServiceSecurityOptions {
   /** Exact origin served by this service, including scheme and port. */
   origin: string
   cookieName?: string
+  /** Maximum number of live in-memory browser sessions. */
+  maxSessions?: number
+}
+
+export class BrowserSessionCapacityError extends Error {
+  constructor() {
+    super("Browser session capacity reached")
+    this.name = "BrowserSessionCapacityError"
+  }
 }
 
 /**
@@ -32,9 +41,14 @@ export class ServiceSecurity {
   private readonly origin: string
   private readonly authority: string
   private readonly cookieName: string
+  private readonly maxSessions: number
   private readonly sessions = new Map<string, string>()
 
-  constructor({ origin, cookieName = "bmad_ui_session" }: ServiceSecurityOptions) {
+  constructor({
+    origin,
+    cookieName = "bmad_ui_session",
+    maxSessions = 1024,
+  }: ServiceSecurityOptions) {
     const parsed = new URL(origin)
     if (
       (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
@@ -52,17 +66,36 @@ export class ServiceSecurity {
     this.origin = parsed.origin
     this.authority = parsed.host.toLowerCase()
     this.cookieName = cookieName
+    this.maxSessions = maxSessions
+    if (!Number.isSafeInteger(maxSessions) || maxSessions < 1) {
+      throw new Error("Maximum browser sessions must be a positive safe integer")
+    }
   }
 
-  createBrowserSession(): BrowserSessionBootstrap {
+  createBrowserSession(existingCookie?: string): BrowserSessionBootstrap {
+    const existingId = existingCookie && readCookie(existingCookie, this.cookieName)
+    const existingToken = existingId && this.sessions.get(existingId)
+    if (existingId && existingToken) {
+      return {
+        cookieHeader: this.sessionCookie(existingId),
+        payload: { csrfToken: existingToken },
+      }
+    }
+
+    if (this.sessions.size >= this.maxSessions) throw new BrowserSessionCapacityError()
+
     const sessionId = randomBytes(32).toString("base64url")
     const csrfToken = randomBytes(32).toString("base64url")
     this.sessions.set(sessionId, csrfToken)
 
     return {
-      cookieHeader: `${this.cookieName}=${sessionId}; Path=/; HttpOnly; SameSite=Strict${this.origin.startsWith("https:") ? "; Secure" : ""}`,
+      cookieHeader: this.sessionCookie(sessionId),
       payload: { csrfToken },
     }
+  }
+
+  private sessionCookie(sessionId: string): string {
+    return `${this.cookieName}=${sessionId}; Path=/; HttpOnly; SameSite=Strict${this.origin.startsWith("https:") ? "; Secure" : ""}`
   }
 
   authorize(request: BrowserGuardRequest): BrowserAuthorization {
@@ -73,9 +106,10 @@ export class ServiceSecurity {
       !host ||
       host.toLowerCase() !== this.authority ||
       (origin !== undefined && origin !== this.origin) ||
+      singleHeader(request.headers["sec-fetch-site"])?.toLowerCase() === "cross-site" ||
       (mutation && origin !== this.origin)
     ) {
-      return denied("Host or Origin is not allowed")
+      return denied("Host, Origin, or Fetch Metadata is not allowed")
     }
 
     if (!mutation) return { authorized: true }

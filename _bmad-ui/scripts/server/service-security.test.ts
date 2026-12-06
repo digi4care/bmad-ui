@@ -99,4 +99,26 @@ describe("ServiceSecurity", () => {
       authorized: true,
     })
   })
+  it("reuses a browser session and enforces the in-memory session limit", () => {
+    const security = new ServiceSecurity({ origin, maxSessions: 1 })
+    const bootstrap = security.createBrowserSession()
+    const reused = security.createBrowserSession(bootstrap.cookieHeader.split(";", 1)[0])
+
+    expect(reused).toEqual(bootstrap)
+    expect(() => security.createBrowserSession()).toThrow(/capacity/i)
+  })
+
+  it("rejects cross-site Fetch Metadata while preserving metadata-free same-origin requests", () => {
+    const security = new ServiceSecurity({ origin })
+
+    expect(
+      security.authorize({
+        method: "GET",
+        headers: { ...baseRequest.headers, "sec-fetch-site": "cross-site" },
+      })
+    ).toMatchObject({ authorized: false, status: 403 })
+    expect(security.authorize({ method: "GET", headers: baseRequest.headers })).toEqual({
+      authorized: true,
+    })
+  })
 })

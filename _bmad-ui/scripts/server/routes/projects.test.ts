@@ -1,7 +1,7 @@
 import type { ChildProcess } from "node:child_process"
 import { once } from "node:events"
 import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises"
-import { type AddressInfo, createServer } from "node:http"
+import { type AddressInfo, createServer, type Server } from "node:http"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
@@ -12,8 +12,17 @@ import { ServiceSecurity } from "../service-security.ts"
 import { handleApiRequest } from "./index.ts"
 
 const temporaryRoots: string[] = []
+const servers: Server[] = []
 
 afterEach(async () => {
+  await Promise.all(
+    servers.splice(0).map(async (server) => {
+      if (!server.listening) return
+      const { promise, resolve, reject } = Promise.withResolvers<void>()
+      server.close((error) => (error ? reject(error) : resolve()))
+      await promise
+    })
+  )
   setActiveProjectRoot(null)
   await Promise.all(
     temporaryRoots.splice(0).map((root) => rm(root, { recursive: true, force: true }))
@@ -58,18 +67,39 @@ describe("project API", () => {
         }
       )
     })
+    servers.push(server)
     server.listen(0, "127.0.0.1")
     await once(server, "listening")
 
     const { port } = server.address() as AddressInfo
     const origin = `http://127.0.0.1:${port}`
-    security = new ServiceSecurity({ origin })
+    security = new ServiceSecurity({ origin, maxSessions: 1 })
     const cookieAndTokenResponse = await fetch(`${origin}/api/browser-session`, {
       headers: { Origin: origin },
     })
     const cookie = cookieAndTokenResponse.headers.get("set-cookie")?.split(";", 1)[0]
     const { csrfToken } = (await cookieAndTokenResponse.json()) as { csrfToken: string }
     expect(cookie).toBeTruthy()
+
+    const reusedResponse = await fetch(`${origin}/api/browser-session`, {
+      headers: { Cookie: cookie ?? "", Origin: origin },
+    })
+    expect(reusedResponse.status).toBe(200)
+    expect(reusedResponse.headers.get("set-cookie")).toBe(
+      cookieAndTokenResponse.headers.get("set-cookie")
+    )
+    expect(await reusedResponse.json()).toEqual({ csrfToken })
+
+    const fullResponse = await fetch(`${origin}/api/browser-session`, {
+      headers: { Origin: origin },
+    })
+    expect(fullResponse.status).toBe(503)
+    expect(await fullResponse.json()).toMatchObject({ error: expect.stringMatching(/capacity/i) })
+
+    const crossSiteResponse = await fetch(`${origin}/api/browser-session`, {
+      headers: { "Sec-Fetch-Site": "cross-site" },
+    })
+    expect(crossSiteResponse.status).toBe(403)
 
     const mutation = async (endpoint: string, payload: unknown) =>
       fetch(`${origin}${endpoint}`, {
