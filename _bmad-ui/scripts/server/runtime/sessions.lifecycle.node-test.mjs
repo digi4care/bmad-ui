@@ -275,6 +275,8 @@ describe("launcher and process-tree lifecycle", () => {
       detached: true,
       stdio: ["ignore", "pipe", "ignore"],
     })
+    const childReady = once(child.stdout, "data")
+    const childClosed = once(child, "close")
     const processGroupId = child.pid
     assert.ok(processGroupId, "spawned shell must have a process id")
     const portProbe = createServer()
@@ -298,7 +300,6 @@ describe("launcher and process-tree lifecycle", () => {
       },
       stdio: ["ignore", "pipe", "pipe"],
     })
-    const childClosed = once(child, "close")
     let output = ""
     let errorOutput = ""
     serviceProbe.stdout.setEncoding("utf8")
@@ -312,7 +313,7 @@ describe("launcher and process-tree lifecycle", () => {
     const serviceProbeClosed = once(serviceProbe, "close")
 
     try {
-      await once(child.stdout, "data")
+      await childReady
       await childClosed
       assert.notEqual(child.exitCode, null, "tracked root must have exited")
       const [serviceCode] = await serviceProbeClosed
