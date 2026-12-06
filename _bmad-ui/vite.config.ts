@@ -36,6 +36,7 @@ export default defineConfig(({ mode }) => ({
     {
       name: "sync-sessions",
       configureServer(server) {
+        if (mode === "test") return
         const scriptPath = path.resolve(__viteConfigDir, "scripts", "sync-sessions.mjs")
         let child: ChildProcess | null = null
 
