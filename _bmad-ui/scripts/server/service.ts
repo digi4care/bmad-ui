@@ -1,4 +1,3 @@
-import type { ChildProcess } from "node:child_process"
 import { timingSafeEqual } from "node:crypto"
 import { createReadStream, existsSync, statSync } from "node:fs"
 import { readFile } from "node:fs/promises"
@@ -9,7 +8,11 @@ import { resolveProjectIdentity, resolveUserDirectories } from "./platform-paths
 import { setActiveProjectRoot } from "./project-context.ts"
 import { createProjectRegistry } from "./project-registry.ts"
 import { handleApiRequest } from "./routes/index.ts"
-import { runningProcess, runningSessionProcesses } from "./runtime/index.ts"
+import {
+  runningProcess,
+  runningSessionProcesses,
+  stopRuntimeProcessTrees,
+} from "./runtime/index.ts"
 import { ServiceSecurity } from "./service-security.ts"
 
 const HOST = "127.0.0.1"
@@ -198,40 +201,11 @@ async function shutdown() {
     (child) => child.exitCode === null && child.signalCode === null
   )
 
-  for (const child of liveChildren) child.kill("SIGTERM")
-  if (liveChildren.length > 0) {
-    const stopped = await waitForChildren(liveChildren, CHILD_STOP_TIMEOUT_MS)
-    if (!stopped) {
-      for (const child of liveChildren) {
-        if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL")
-      }
-      await waitForChildren(liveChildren, CHILD_FORCE_STOP_TIMEOUT_MS)
-    }
-  }
+  await stopRuntimeProcessTrees(liveChildren, CHILD_STOP_TIMEOUT_MS, CHILD_FORCE_STOP_TIMEOUT_MS)
 
   server.close(() => process.exit(0))
   server.closeIdleConnections()
   setTimeout(() => server.closeAllConnections(), CHILD_FORCE_STOP_TIMEOUT_MS).unref()
-}
-
-async function waitForChildren(children: ChildProcess[], timeoutMs: number): Promise<boolean> {
-  let timeout: ReturnType<typeof setTimeout> | undefined
-  try {
-    return await Promise.race([
-      Promise.all(
-        children.map((child) =>
-          child.exitCode !== null || child.signalCode !== null
-            ? Promise.resolve()
-            : new Promise<void>((resolve) => child.once("close", resolve))
-        )
-      ).then(() => true),
-      new Promise<boolean>((resolve) => {
-        timeout = setTimeout(() => resolve(false), timeoutMs)
-      }),
-    ])
-  } finally {
-    clearTimeout(timeout)
-  }
 }
 
 function getRequestUrl(req: IncomingMessage): URL | null {

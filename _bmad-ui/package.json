@@ -18,7 +18,7 @@
     "build:global": "tsc --noEmit && vite build --mode global",
     "check:lint": "biome check src/",
     "check:types": "tsc --noEmit",
-    "check:tests": "vitest run --passWithNoTests",
+    "check:tests": "vitest run --passWithNoTests && node --test scripts/server/runtime/sessions.lifecycle.node-test.mjs",
     "check:e2e": "playwright test"
   },
   "dependencies": {
@@ -41,6 +41,7 @@
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
     "@vitejs/plugin-react": "6.3.1",
+    "fallow": "3.43.0",
     "tailwindcss": "4.3.5",
     "typescript": "7.0.2",
     "vite": "8.4.1",

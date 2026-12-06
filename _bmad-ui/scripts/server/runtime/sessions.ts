@@ -61,6 +61,91 @@ export function isChildProcessAlive(processRef: ChildProcess): boolean {
   }
 }
 
+export async function stopRuntimeProcessTrees(
+  children: ChildProcess[],
+  gracefulTimeoutMs: number,
+  forceTimeoutMs: number
+): Promise<void> {
+  if (children.length === 0) return
+
+  if (process.platform === "win32") {
+    await Promise.all(
+      children.map((child) => stopWindowsProcessTree(child, gracefulTimeoutMs, forceTimeoutMs))
+    )
+    return
+  }
+
+  for (const child of children) signalProcessTree(child, "SIGTERM")
+  const stopped = await waitForProcessTrees(children, gracefulTimeoutMs)
+  if (stopped) return
+
+  for (const child of children) signalProcessTree(child, "SIGKILL")
+  await waitForProcessTrees(children, forceTimeoutMs)
+}
+
+export async function stopWindowsProcessTree(
+  child: ChildProcess,
+  gracefulTimeoutMs: number,
+  forceTimeoutMs: number,
+  waitForGracePeriod: (milliseconds: number) => Promise<void> = delay,
+  terminateTree: (pid: number, timeoutMs: number) => Promise<void> = runTaskkillTree
+): Promise<void> {
+  await waitForGracePeriod(gracefulTimeoutMs)
+  if (child.pid) await terminateTree(child.pid, forceTimeoutMs)
+}
+
+async function runTaskkillTree(pid: number, timeoutMs: number): Promise<void> {
+  const taskkill = spawn("taskkill", ["/PID", String(pid), "/T", "/F"], {
+    stdio: "ignore",
+    windowsHide: true,
+  })
+  return new Promise<void>((resolve) => {
+    const timeout = setTimeout(resolve, timeoutMs)
+    const finish = () => {
+      clearTimeout(timeout)
+      resolve()
+    }
+    taskkill.once("close", finish)
+    taskkill.once("error", finish)
+  })
+}
+
+function signalProcessTree(child: ChildProcess, signal: NodeJS.Signals): void {
+  if (child.pid) {
+    try {
+      process.kill(-child.pid, signal)
+      return
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error
+    }
+  }
+  child.kill(signal)
+}
+
+function processTreeIsAlive(child: ChildProcess): boolean {
+  if (child.exitCode === null && child.signalCode === null) return true
+  if (process.platform === "win32" || !child.pid) return false
+  try {
+    process.kill(-child.pid, 0)
+    return true
+  } catch {
+    return false
+  }
+}
+
+async function waitForProcessTrees(children: ChildProcess[], timeoutMs: number): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs
+  while (children.some(processTreeIsAlive)) {
+    if (Date.now() >= deadline) return false
+    await delay(Math.min(50, deadline - Date.now()))
+  }
+  return true
+}
+
+function delay(milliseconds: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, milliseconds))
+}
+
 export function resetRunningProcessState(): void {
   runningProcess = null
   runningProcessCanAcceptInput = false
@@ -242,6 +327,7 @@ export async function startRuntimeSession(
 
   const stageProcess = spawn(session.command, {
     cwd: projectRoot,
+    detached: process.platform !== "win32",
     shell: true,
     env: process.env,
   })

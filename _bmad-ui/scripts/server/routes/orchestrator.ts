@@ -58,6 +58,7 @@ export async function handleOrchestratorRoutes(
 
     const orchestratorProcess = spawn("pnpm", ["bmad:orchestrate", "--"], {
       cwd: projectRoot,
+      detached: process.platform !== "win32",
       shell: true,
       env: process.env,
       stdio: ["pipe", "ignore", "ignore"],

@@ -1,9 +1,10 @@
 #!/usr/bin/env node
-import { randomBytes } from "node:crypto"
 import { spawn } from "node:child_process"
-import { open, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises"
+import { randomBytes } from "node:crypto"
+import { mkdir, open, readFile, rename, rm, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
+
 const nodeMajor = Number(process.versions.node.split(".")[0])
 if (nodeMajor < 24 || nodeMajor === 25) {
   console.error("BMAD UI requires Node.js 24 or 26+; Node.js 25 is unsupported")
@@ -19,6 +20,8 @@ const logPath = path.join(userDirectories.dataDir, "logs", "service.log")
 const DEFAULT_PORT = 5173
 const START_TIMEOUT_MS = 15_000
 const STOP_TIMEOUT_MS = 10_000
+const CHILD_STOP_TIMEOUT_MS = 5_000
+const CHILD_FORCE_STOP_TIMEOUT_MS = 2_000
 const POLL_INTERVAL_MS = 150
 const CONTROL_HEADER = "X-Bmad-UI-Control"
 
@@ -38,7 +41,7 @@ if (command === "stop") await stopService()
 async function startService() {
   await mkdir(userDirectories.dataDir, { recursive: true, mode: 0o700 })
   const existing = await readInstanceRecord()
-  if (existing && await isRunning(existing)) {
+  if (existing && (await isRunning(existing))) {
     console.log(`BMAD UI is already running at ${serviceOrigin(existing.port)}`)
     return
   }
@@ -53,6 +56,7 @@ async function startService() {
   await mkdir(path.dirname(logPath), { recursive: true, mode: 0o700 })
   const log = await open(logPath, "a", 0o600)
   let child
+  let childFailure
   try {
     child = spawn(process.execPath, [servicePath], {
       detached: true,
@@ -64,33 +68,111 @@ async function startService() {
       stdio: ["ignore", log.fd, log.fd],
       windowsHide: true,
     })
+    childFailure = new Promise((resolve) => {
+      child.once("error", (error) => resolve({ type: "error", error }))
+      child.once("exit", (code, signal) => resolve({ type: "exit", code, signal }))
+    })
   } finally {
     await log.close()
   }
-  const spawnFailure = new Promise((resolve) => child.once("error", resolve))
   if (!child.pid) {
-    const error = await spawnFailure
+    const failure = await childFailure
     await removeIfCurrent(record)
-    throw new Error(`Could not start the BMAD UI service process: ${String(error)}`)
+    throw new Error(formatStartupFailure(failure))
   }
   record.pid = child.pid
   await writeInstanceRecord(record)
   child.unref()
 
+  const startupAbort = new AbortController()
   const startup = await Promise.race([
-    waitForStatus(record, START_TIMEOUT_MS).then((ready) => ({ ready })),
-    spawnFailure.then((error) => ({ error })),
+    waitForStatus(record, START_TIMEOUT_MS, startupAbort.signal).then((ready) => ({
+      type: "ready",
+      ready,
+    })),
+    childFailure,
   ])
-  if ("error" in startup) {
+  startupAbort.abort()
+  if (startup.type === "error" || startup.type === "exit") {
     await removeIfCurrent(record)
-    throw new Error(`Could not start the BMAD UI service process: ${String(startup.error)}`)
+    throw new Error(formatStartupFailure(startup))
   }
   if (!startup.ready) {
-    console.error(`BMAD UI did not become ready. Service log: ${logPath}`)
-    process.exitCode = 1
-    return
+    try {
+      await stopStartupServiceTree(child)
+    } finally {
+      await removeIfCurrent(record)
+    }
+    throw new Error(
+      `BMAD UI did not become ready within ${START_TIMEOUT_MS} ms. Check the service log: ${logPath}`
+    )
   }
   console.log(`BMAD UI started at ${serviceOrigin(port)}`)
+}
+
+function formatStartupFailure(failure) {
+  if (failure.type === "error") {
+    return `Could not start the BMAD UI service process: ${String(failure.error)}. Check the service log: ${logPath}`
+  }
+  const status = failure.signal ? `signal ${failure.signal}` : `exit code ${failure.code}`
+  return `BMAD UI service exited before becoming ready (${status}). Check the service log: ${logPath}`
+}
+
+async function stopStartupServiceTree(child) {
+  if (!child.pid) return
+  if (process.platform === "win32") {
+    await delay(CHILD_STOP_TIMEOUT_MS)
+    await runTaskkillTree(child.pid, CHILD_FORCE_STOP_TIMEOUT_MS)
+    return
+  }
+
+  try {
+    process.kill(-child.pid, "SIGTERM")
+  } catch (error) {
+    if (error.code === "ESRCH") return
+    throw error
+  }
+  if (await waitForProcessGroup(child.pid, CHILD_STOP_TIMEOUT_MS)) return
+
+  try {
+    process.kill(-child.pid, "SIGKILL")
+  } catch (error) {
+    if (error.code === "ESRCH") return
+    throw error
+  }
+  await waitForProcessGroup(child.pid, CHILD_FORCE_STOP_TIMEOUT_MS)
+}
+
+async function waitForProcessGroup(pid, timeoutMs) {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    try {
+      process.kill(-pid, 0)
+    } catch (error) {
+      if (error.code === "ESRCH") return true
+      throw error
+    }
+    await delay(Math.min(POLL_INTERVAL_MS, deadline - Date.now()))
+  }
+  return false
+}
+
+async function runTaskkillTree(pid, timeoutMs) {
+  const taskkill = spawn("taskkill", ["/PID", String(pid), "/T", "/F"], {
+    stdio: "ignore",
+    windowsHide: true,
+  })
+  const { promise, resolve } = Promise.withResolvers()
+  const timeout = setTimeout(resolve, timeoutMs)
+  taskkill.once("close", () => {
+    clearTimeout(timeout)
+    resolve()
+  })
+  taskkill.once("error", () => {
+    clearTimeout(timeout)
+    resolve()
+  })
+  await promise
 }
 
 async function showStatus() {
@@ -131,11 +213,13 @@ async function stopService() {
   console.log("BMAD UI stopped")
 }
 
-async function isRunning(record) {
+async function isRunning(record, signal) {
   try {
     const response = await fetch(`${serviceOrigin(record.port)}/__bmad/control/status`, {
       headers: { [CONTROL_HEADER]: record.controlSecret },
-      signal: AbortSignal.timeout(1_000),
+      signal: signal
+        ? AbortSignal.any([signal, AbortSignal.timeout(1_000)])
+        : AbortSignal.timeout(1_000),
     })
     if (!response.ok) return false
     const result = await response.json()
@@ -145,10 +229,10 @@ async function isRunning(record) {
   }
 }
 
-async function waitForStatus(record, timeoutMs) {
+async function waitForStatus(record, timeoutMs, signal) {
   const deadline = Date.now() + timeoutMs
-  while (Date.now() < deadline) {
-    if (await isRunning(record)) return true
+  while (Date.now() < deadline && !signal.aborted) {
+    if (await isRunning(record, signal)) return true
     await delay(POLL_INTERVAL_MS)
   }
   return false
@@ -187,7 +271,10 @@ async function writeInstanceRecord(record) {
   await mkdir(path.dirname(instancePath), { recursive: true })
   const temporaryPath = `${instancePath}.${process.pid}.tmp`
   try {
-    await writeFile(temporaryPath, `${JSON.stringify(record, null, 2)}\n`, { encoding: "utf8", mode: 0o600 })
+    await writeFile(temporaryPath, `${JSON.stringify(record, null, 2)}\n`, {
+      encoding: "utf8",
+      mode: 0o600,
+    })
     await rename(temporaryPath, instancePath)
   } catch (error) {
     await rm(temporaryPath, { force: true })
