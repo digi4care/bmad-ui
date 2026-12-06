@@ -1,6 +1,7 @@
 import { createRoute, Link, useNavigate, useParams, useSearch } from "@tanstack/react-router"
 import { marked } from "marked"
 import { useCallback, useEffect, useMemo, useState } from "react"
+import { apiFetch } from "../lib/api"
 import { apiUrl, IS_LOCAL_MODE } from "../lib/mode"
 import type { StoryPreviewResponse } from "../types"
 import { rootRoute } from "./__root"
@@ -158,7 +159,7 @@ function PrepareStoryPage() {
 
     const load = async () => {
       try {
-        const response = await fetch(apiUrl(`/api/story-preview/${encodeURIComponent(storyId)}`))
+        const response = await apiFetch(apiUrl(`/api/story-preview/${encodeURIComponent(storyId)}`))
         if (!response.ok) {
           throw new Error(`preview request failed: ${response.status}`)
         }
@@ -188,7 +189,7 @@ function PrepareStoryPage() {
     setError(null)
 
     try {
-      const response = await fetch("/api/workflow/run-skill", {
+      const response = await apiFetch("/api/workflow/run-skill", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ skill, storyId }),

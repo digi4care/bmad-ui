@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query"
 import { createRoute, Link, useParams } from "@tanstack/react-router"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { StatusBadge } from "../app"
+import { apiFetch } from "../lib/api"
 import { apiUrl, IS_LOCAL_MODE, PROD_DISABLED_TITLE } from "../lib/mode"
 import type {
   EpicDetailResponse,
@@ -164,7 +165,7 @@ function EpicDetailPage() {
   const { data: epicQueryData, error: epicError } = useQuery<EpicDetailResponse>({
     queryKey: ["epic", epicId],
     queryFn: async () => {
-      const res = await fetch(apiUrl(`/api/epic/${encodeURIComponent(epicId)}`))
+      const res = await apiFetch(apiUrl(`/api/epic/${encodeURIComponent(epicId)}`))
       if (!res.ok) throw new Error(`epic detail request failed: ${res.status}`)
       return res.json() as Promise<EpicDetailResponse>
     },
@@ -174,7 +175,7 @@ function EpicDetailPage() {
   const { data: overviewQueryData } = useQuery<OverviewResponse>({
     queryKey: ["overview"],
     queryFn: async () => {
-      const res = await fetch(apiUrl("/api/overview"))
+      const res = await apiFetch(apiUrl("/api/overview"))
       if (!res.ok) throw new Error(`overview request failed: ${res.status}`)
       return res.json() as Promise<OverviewResponse>
     },
@@ -203,7 +204,7 @@ function EpicDetailPage() {
     setSkillError(null)
 
     try {
-      const response = await fetch("/api/workflow/run-skill", {
+      const response = await apiFetch("/api/workflow/run-skill", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ skill, storyId }),
@@ -373,7 +374,7 @@ function EpicDetailPage() {
 
     const results = await Promise.allSettled(
       storiesToPlan.map((storyId) =>
-        fetch("/api/workflow/run-skill", {
+        apiFetch("/api/workflow/run-skill", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ skill: "bmad-create-story", storyId }),
@@ -463,7 +464,7 @@ function EpicDetailPage() {
           }
           const sid = story.id
           setOrchestrationPending((prev) => new Set(prev).add(key))
-          fetch("/api/workflow/run-skill", {
+          apiFetch("/api/workflow/run-skill", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
@@ -530,7 +531,7 @@ function EpicDetailPage() {
           }
           const sid = story.id
           setOrchestrationPending((prev) => new Set(prev).add(key))
-          fetch("/api/workflow/run-skill", {
+          apiFetch("/api/workflow/run-skill", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
@@ -594,7 +595,7 @@ function EpicDetailPage() {
         } catch {
           /* storage unavailable */
         }
-        fetch("/api/workflow/run-skill", {
+        apiFetch("/api/workflow/run-skill", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({

@@ -3,6 +3,7 @@ import { createRoute, Link, useNavigate, useParams } from "@tanstack/react-route
 import { useCallback, useMemo, useState } from "react"
 import type { WorkflowPhase, WorkflowStep } from "../app"
 import { detectWorkflowStatus, StatusBadge } from "../app"
+import { apiFetch } from "../lib/api"
 import { PageSkeleton, QueryErrorState } from "../lib/loading-states"
 import { apiUrl, IS_LOCAL_MODE, PROD_DISABLED_TITLE } from "../lib/mode"
 import type { OverviewResponse, RuntimeSession } from "../types"
@@ -30,7 +31,7 @@ function WorkflowPhaseDetailPage() {
   const { data, isLoading, error, refetch } = useQuery<OverviewResponse>({
     queryKey: ["overview"],
     queryFn: async () => {
-      const response = await fetch(apiUrl("/api/overview"))
+      const response = await apiFetch(apiUrl("/api/overview"))
       if (!response.ok) {
         throw new Error(`overview request failed: ${response.status}`)
       }
@@ -64,7 +65,7 @@ function WorkflowPhaseDetailPage() {
       if (!IS_LOCAL_MODE) return
       setPendingSkill(step.skill)
       try {
-        const response = await fetch("/api/workflow/run-skill", {
+        const response = await apiFetch("/api/workflow/run-skill", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ skill: step.skill }),
@@ -98,7 +99,7 @@ function WorkflowPhaseDetailPage() {
       if (!IS_LOCAL_MODE) return
       setPendingSkip(step.id)
       try {
-        const response = await fetch("/api/workflow/skip-step", {
+        const response = await apiFetch("/api/workflow/skip-step", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ stepId: step.id }),
@@ -120,7 +121,7 @@ function WorkflowPhaseDetailPage() {
       if (!IS_LOCAL_MODE) return
       setPendingSkip(step.id)
       try {
-        const response = await fetch("/api/workflow/unskip-step", {
+        const response = await apiFetch("/api/workflow/unskip-step", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ stepId: step.id }),

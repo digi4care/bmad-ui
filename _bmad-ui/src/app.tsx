@@ -1,5 +1,6 @@
 import { Link, useNavigate } from "@tanstack/react-router"
 import { useEffect, useMemo, useState } from "react"
+import { apiFetch } from "./lib/api"
 import { apiUrl, IS_LOCAL_MODE, PROD_DISABLED_TITLE } from "./lib/mode"
 import type { AgentRunGroup, AgentSession, OverviewResponse, RuntimeSession } from "./types"
 
@@ -883,7 +884,7 @@ function BMADWorkflowSection(props: {
     if (!IS_LOCAL_MODE) return
     setPendingActiveSkill(step.skill)
     try {
-      const response = await fetch("/api/workflow/run-skill", {
+      const response = await apiFetch("/api/workflow/run-skill", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ skill: step.skill }),
@@ -1217,7 +1218,7 @@ export function HomePage() {
 
     const load = async () => {
       try {
-        const response = await fetch(apiUrl("/api/overview"))
+        const response = await apiFetch(apiUrl("/api/overview"))
         if (!response.ok) {
           throw new Error(`overview request failed: ${response.status}`)
         }

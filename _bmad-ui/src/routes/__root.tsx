@@ -1,7 +1,8 @@
-import { useQuery } from "@tanstack/react-query"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { createRootRoute, Link, Outlet, useLocation, useNavigate } from "@tanstack/react-router"
 import { useCallback, useState } from "react"
-import { apiUrl, IS_LOCAL_MODE, PROD_DISABLED_TITLE } from "../lib/mode"
+import { apiFetch, ensureBrowserSession } from "../lib/api"
+import { apiUrl, IS_GLOBAL_APP, IS_LOCAL_MODE, PROD_DISABLED_TITLE } from "../lib/mode"
 import type { AnalyticsResponse, SessionAnalytics } from "../types"
 
 const TRAILING_SLASH_REGEX = /\/+$/
@@ -79,6 +80,165 @@ const ANALYTICS_SUBMENU = [
   { label: "Models", to: "/analytics/models" },
   { label: "Quality", to: "/analytics/quality" },
 ] as const
+type ProjectRecord = {
+  id: string
+  path: string
+  name: string
+  lastOpenedAt: string
+}
+
+type ProjectState = {
+  activeProject: ProjectRecord | null
+  recentProjects: ProjectRecord[]
+}
+
+function ProjectSelectionPane(props: {
+  projects: ProjectState | undefined
+  loading: boolean
+  error: string | null
+  onRetry: () => void
+  onActivate: (id: string) => Promise<void>
+  onOpen: (path: string) => Promise<void>
+  onCancel?: () => void
+}) {
+  const { projects, loading, error, onRetry, onActivate, onOpen, onCancel } = props
+  const [path, setPath] = useState("")
+  const [busy, setBusy] = useState(false)
+  const [actionError, setActionError] = useState<string | null>(null)
+
+  const submitPath = async (event: React.FormEvent) => {
+    event.preventDefault()
+    const selectedPath = path.trim()
+    if (!selectedPath || busy) return
+    setBusy(true)
+    setActionError(null)
+    try {
+      await onOpen(selectedPath)
+      setPath("")
+    } catch (openError) {
+      setActionError(openError instanceof Error ? openError.message : String(openError))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const activateRecent = (id: string) => {
+    setBusy(true)
+    setActionError(null)
+    void onActivate(id)
+      .catch((activateError: unknown) =>
+        setActionError(
+          activateError instanceof Error ? activateError.message : String(activateError)
+        )
+      )
+      .finally(() => setBusy(false))
+  }
+
+  return (
+    <section aria-labelledby="project-selection-title" className="project-selection">
+      <div className="project-selection-copy">
+        <h1 id="project-selection-title">Choose a project</h1>
+        <p>
+          Open a project folder to view its BMAD workspace. BMAD will not be installed or
+          initialized.
+        </p>
+      </div>
+      {projects?.activeProject && onCancel ? (
+        <p className="project-current">
+          Current project: <strong>{projects.activeProject.name}</strong>
+          <button className="project-secondary-button" onClick={onCancel} type="button">
+            Back to this project
+          </button>
+        </p>
+      ) : null}
+      {loading ? (
+        <p aria-live="polite" className="project-feedback">
+          Loading projects…
+        </p>
+      ) : null}
+      {error ? (
+        <div aria-live="assertive" className="project-feedback project-feedback-error" role="alert">
+          <p>{error}</p>
+          <button className="project-secondary-button" onClick={onRetry} type="button">
+            Try again
+          </button>
+        </div>
+      ) : null}
+      {!loading && !error && projects?.recentProjects.length ? (
+        <section aria-labelledby="recent-projects-title" className="project-recent">
+          Recently opened
+          <ul>
+            {projects.recentProjects.map((project) => (
+              <li key={project.id}>
+                <button
+                  className="project-recent-button"
+                  disabled={busy}
+                  onClick={() => activateRecent(project.id)}
+                  type="button"
+                >
+                  <span className="project-recent-name">{project.name}</span>
+                  <span className="project-recent-path">{project.path}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
+      {!loading && !error && !projects?.recentProjects.length ? (
+        <p className="project-empty">
+          No projects have been opened yet. You can start with an empty folder.
+        </p>
+      ) : null}
+      <form className="project-path-form" onSubmit={(event) => void submitPath(event)}>
+        <label htmlFor="project-path">Project folder path</label>
+        <div className="project-path-controls">
+          <input
+            autoComplete="off"
+            disabled={busy || loading}
+            id="project-path"
+            onChange={(event) => setPath(event.target.value)}
+            placeholder="C:/path/to/project or /path/to/project"
+            required
+            spellCheck={false}
+            value={path}
+          />
+          <button
+            className="project-primary-button"
+            disabled={busy || loading || !path.trim()}
+            type="submit"
+          >
+            {busy ? "Opening…" : "Open project"}
+          </button>
+        </div>
+        <p>
+          The folder is used only as the workspace context; session data stays outside the project.
+        </p>
+      </form>
+      {IS_GLOBAL_APP ? (
+        <p className="project-settings-link">
+          <Link className="project-secondary-button" to="/settings">
+            Configure ACP harnesses
+          </Link>
+        </p>
+      ) : null}
+      {actionError ? (
+        <p aria-live="assertive" className="project-feedback project-feedback-error" role="alert">
+          {actionError}
+        </p>
+      ) : null}
+    </section>
+  )
+}
+
+async function readApiError(response: Response): Promise<string> {
+  try {
+    const payload = (await response.json()) as { error?: string }
+    if (payload.error) return payload.error
+  } catch {
+    // Keep a useful status message for non-JSON responses.
+  }
+  return `Request failed (${response.status}).`
+}
 
 function NewChatFlyout(props: { open: boolean; onClose: () => void }) {
   const { open, onClose } = props
@@ -108,7 +268,7 @@ function NewChatFlyout(props: { open: boolean; onClose: () => void }) {
           body.prompt = trimmedPrompt
         }
 
-        const response = await fetch("/api/workflow/run-skill", {
+        const response = await apiFetch("/api/workflow/run-skill", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(body),
@@ -223,6 +383,37 @@ function NewChatFlyout(props: { open: boolean; onClose: () => void }) {
 }
 
 function RootLayout() {
+  const queryClient = useQueryClient()
+  const navigate = useNavigate()
+  const [showProjectSelection, setShowProjectSelection] = useState(false)
+  const projectsQuery = useQuery<ProjectState>({
+    queryKey: ["projects"],
+    enabled: IS_GLOBAL_APP,
+    queryFn: async () => {
+      await ensureBrowserSession()
+      const response = await fetch("/api/projects", { credentials: "same-origin" })
+      if (!response.ok) throw new Error(await readApiError(response))
+      return (await response.json()) as ProjectState
+    },
+  })
+  const submitProjectAction = useCallback(
+    async (endpoint: string, payload: { path: string } | { id: string }) => {
+      const response = await apiFetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      })
+      if (!response.ok) throw new Error(await readApiError(response))
+      const state = (await response.json()) as ProjectState
+      queryClient.setQueryData(["projects"], state)
+      setShowProjectSelection(false)
+      await queryClient.invalidateQueries({
+        predicate: (query) => query.queryKey[0] !== "projects",
+      })
+    },
+    [queryClient]
+  )
+
   const location = useLocation()
   const currentPath = location.pathname.replace(TRAILING_SLASH_REGEX, "") || "/"
   const isHomeActive = currentPath === "/"
@@ -245,6 +436,7 @@ function RootLayout() {
 
   const { data: sessionsData, isLoading: isSessionsLoading } = useQuery<SessionAnalytics[]>({
     queryKey: ["sidebar-sessions"],
+    enabled: !IS_GLOBAL_APP || Boolean(projectsQuery.data?.activeProject),
     queryFn: async () => {
       const response = await fetch(apiUrl("/api/analytics"))
       if (!response.ok) return []
@@ -261,14 +453,54 @@ function RootLayout() {
     .filter((s) => s.status === RUNNING_STATUS && s.sessionId.startsWith(WORKFLOW_SESSION_PREFIX))
     .slice(0, SESSIONS_SIDEBAR_LIMIT)
 
+  const activeProject = projectsQuery.data?.activeProject ?? null
+  const showPicker =
+    IS_GLOBAL_APP &&
+    (showProjectSelection || projectsQuery.isLoading || projectsQuery.isError || !activeProject)
+  const showSettingsWithoutProject = IS_GLOBAL_APP && currentPath === "/settings"
+
+  if (showPicker && !showSettingsWithoutProject) {
+    return (
+      <div className="project-selection-shell">
+        <ProjectSelectionPane
+          error={projectsQuery.isError ? projectsQuery.error.message : null}
+          loading={projectsQuery.isLoading}
+          onActivate={(id) => submitProjectAction("/api/projects/activate", { id })}
+          onOpen={(path) => submitProjectAction("/api/projects/open", { path })}
+          onRetry={() => void projectsQuery.refetch()}
+          onCancel={() => setShowProjectSelection(false)}
+          projects={projectsQuery.data}
+        />
+      </div>
+    )
+  }
+
   return (
-    <div className="app-layout">
+    <div className={`app-layout${currentPath === "/settings" ? " app-layout-settings" : ""}`}>
       <aside className="app-sidebar">
         <div className="sidebar-brand">
           <Link to="/" className="sidebar-title-link">
             <h1 className="sidebar-title">BMAD UI</h1>
           </Link>
         </div>
+        {IS_GLOBAL_APP && activeProject ? (
+          <div className="sidebar-project">
+            <span className="sidebar-project-label">Project</span>
+            <span className="sidebar-project-name" title={activeProject.path}>
+              {activeProject.name}
+            </span>
+            <button
+              className="sidebar-project-change"
+              onClick={() => {
+                setShowProjectSelection(true)
+                void navigate({ to: "/" })
+              }}
+              type="button"
+            >
+              Choose another project
+            </button>
+          </div>
+        ) : null}
         <nav aria-label="Main navigation" className="sidebar-nav">
           {/* Home */}
           <Link className={`sidebar-link ${isHomeActive ? "is-section-active" : ""}`} to="/">
@@ -360,6 +592,15 @@ function RootLayout() {
             ))}
           </div>
 
+          {IS_GLOBAL_APP ? (
+            <Link
+              aria-current={currentPath === "/settings" ? "page" : undefined}
+              className="sidebar-link"
+              to="/settings"
+            >
+              Settings
+            </Link>
+          ) : null}
           <div className="sidebar-spacer" />
 
           {!IS_LOCAL_MODE ? (

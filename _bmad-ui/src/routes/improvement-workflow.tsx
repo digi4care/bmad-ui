@@ -1,6 +1,7 @@
 import { createRoute, Link, useNavigate } from "@tanstack/react-router"
 import { useCallback, useState } from "react"
 import { IMPROVEMENT_STEPS, StatusBadge } from "../app"
+import { apiFetch } from "../lib/api"
 import { IS_LOCAL_MODE } from "../lib/mode"
 import type { WorkflowStepState } from "../types"
 import { rootRoute } from "./__root"
@@ -28,7 +29,7 @@ function ImprovementWorkflowPage() {
       setError(null)
 
       try {
-        const response = await fetch("/api/workflow/run-skill", {
+        const response = await apiFetch("/api/workflow/run-skill", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ skill }),

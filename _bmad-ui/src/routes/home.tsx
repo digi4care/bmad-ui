@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { createRoute, Link } from "@tanstack/react-router"
 import { type JSX, useState } from "react"
+import { apiFetch } from "../lib/api"
 import { EmptyState, PageSkeleton, QueryErrorState } from "../lib/loading-states"
 import { apiUrl, IS_LOCAL_MODE } from "../lib/mode"
 import { ActiveSprintSummary } from "../lib/sprint-summary"
@@ -24,7 +25,7 @@ function HomePage() {
   } = useQuery<OverviewResponse>({
     queryKey: ["overview"],
     queryFn: async () => {
-      const response = await fetch(apiUrl("/api/overview"))
+      const response = await apiFetch(apiUrl("/api/overview"))
       if (!response.ok) {
         throw new Error(`overview request failed: ${response.status}`)
       }
@@ -40,7 +41,7 @@ function HomePage() {
   } = useQuery<AnalyticsResponse>({
     queryKey: ["analytics"],
     queryFn: async () => {
-      const response = await fetch(apiUrl("/api/analytics"))
+      const response = await apiFetch(apiUrl("/api/analytics"))
       if (!response.ok) {
         throw new Error(`analytics request failed: ${response.status}`)
       }
@@ -312,7 +313,7 @@ function LinksSection() {
   const { data } = useQuery<{ links: LinkItem[] }>({
     queryKey: ["links"],
     queryFn: async () => {
-      const res = await fetch(apiUrl("/api/links"))
+      const res = await apiFetch(apiUrl("/api/links"))
       if (!res.ok) throw new Error("failed to load links")
       return (await res.json()) as { links: LinkItem[] }
     },
@@ -320,7 +321,7 @@ function LinksSection() {
 
   const addLink = useMutation({
     mutationFn: async (link: { title: string; subtitle: string; url: string; icon: string }) => {
-      const res = await fetch(apiUrl("/api/links"), {
+      const res = await apiFetch(apiUrl("/api/links"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(link),
@@ -338,7 +339,7 @@ function LinksSection() {
 
   const deleteLink = useMutation({
     mutationFn: async (index: number) => {
-      const res = await fetch(apiUrl(`/api/links?index=${index}`), {
+      const res = await apiFetch(apiUrl(`/api/links?index=${index}`), {
         method: "DELETE",
       })
       if (!res.ok) throw new Error("failed to delete link")
@@ -576,7 +577,7 @@ function NotesSection() {
   const { data } = useQuery<{ notes: NoteItem[] }>({
     queryKey: ["notes"],
     queryFn: async () => {
-      const res = await fetch(apiUrl("/api/notes"))
+      const res = await apiFetch(apiUrl("/api/notes"))
       if (!res.ok) throw new Error("failed to load notes")
       return (await res.json()) as { notes: NoteItem[] }
     },
@@ -584,7 +585,7 @@ function NotesSection() {
 
   const addNote = useMutation({
     mutationFn: async (note: { text: string; color: string }) => {
-      const res = await fetch(apiUrl("/api/notes"), {
+      const res = await apiFetch(apiUrl("/api/notes"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(note),
@@ -601,7 +602,7 @@ function NotesSection() {
 
   const editNote = useMutation({
     mutationFn: async (note: { id: string; text: string; color: string }) => {
-      const res = await fetch(apiUrl("/api/notes"), {
+      const res = await apiFetch(apiUrl("/api/notes"), {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(note),
@@ -616,7 +617,7 @@ function NotesSection() {
 
   const deleteNote = useMutation({
     mutationFn: async (id: string) => {
-      const res = await fetch(apiUrl(`/api/notes?id=${id}`), {
+      const res = await apiFetch(apiUrl(`/api/notes?id=${id}`), {
         method: "DELETE",
       })
       if (!res.ok) throw new Error("failed to delete note")
