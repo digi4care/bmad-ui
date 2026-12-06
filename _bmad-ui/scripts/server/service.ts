@@ -1,3 +1,4 @@
+import type { ChildProcess } from "node:child_process"
 import { timingSafeEqual } from "node:crypto"
 import { createReadStream, existsSync, statSync } from "node:fs"
 import { readFile } from "node:fs/promises"
@@ -203,13 +204,11 @@ async function shutdown() {
   if (serverClosing) return
   serverClosing = true
   serviceChildLaunchGate.close()
-  const children = new Set(
-    [...runningSessionProcesses.values(), ...(runningProcess ? [runningProcess] : [])].filter(
-      (child) => child.exitCode === null && child.signalCode === null
-    )
+  const liveChildren = snapshotShutdownChildren(
+    runningSessionProcesses.values(),
+    runningProcess,
+    runningHarnessChecks
   )
-  for (const child of runningHarnessChecks) children.add(child)
-  const liveChildren = [...children]
 
   await stopRuntimeProcessTrees(liveChildren, CHILD_STOP_TIMEOUT_MS, CHILD_FORCE_STOP_TIMEOUT_MS)
 
@@ -217,6 +216,18 @@ async function shutdown() {
   server.closeIdleConnections()
   setTimeout(() => server.closeAllConnections(), CHILD_FORCE_STOP_TIMEOUT_MS).unref()
 }
+
+export function snapshotShutdownChildren(
+  sessionChildren: Iterable<ChildProcess>,
+  processChild: ChildProcess | null,
+  harnessChildren: Iterable<ChildProcess>
+): ChildProcess[] {
+  const children = new Set(sessionChildren)
+  if (processChild) children.add(processChild)
+  for (const child of harnessChildren) children.add(child)
+  return [...children]
+}
+
 
 
 function getRequestUrl(req: IncomingMessage): URL | null {

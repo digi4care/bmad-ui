@@ -223,8 +223,11 @@ export function summarizeEpicConsistency(
   }
 }
 
-export async function updateSprintStoryStatus(storyId: string, newStatus: string): Promise<void> {
-  const sprintStatusFile = getProjectPaths().sprintStatusFile
+export async function updateSprintStoryStatus(
+  storyId: string,
+  newStatus: string,
+  sprintStatusFile = getProjectPaths().sprintStatusFile
+): Promise<void> {
   if (!existsSync(sprintStatusFile)) return
   const content = readFileSync(sprintStatusFile, "utf8")
   const linePattern = new RegExp(

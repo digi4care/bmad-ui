@@ -2,12 +2,14 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
+import { getProjectPaths } from "../paths.ts"
 import { getActiveProjectRoot, setActiveProjectRoot } from "../project-context.ts"
 import {
   backfillAnalyticsStore,
   getAnalyticsStorePath,
   persistAnalyticsStore,
   readAnalyticsStore,
+  upsertAnalyticsSession,
 } from "./store.ts"
 
 const originalRoot = getActiveProjectRoot()
@@ -110,6 +112,28 @@ describe("analytics persistence migration", () => {
     expect(merged.costing?.copilotBilling.source).toBe("current")
     expect(await readFile(legacyPath, "utf8")).toBe(legacyRaw)
     expect(getAnalyticsStorePath()).toContain(path.join("user-data", "bmad-ui"))
+  })
+  it("writes delayed session analytics to the captured project", async () => {
+    tempDirectory = await mkdtemp(path.join(os.tmpdir(), "bmad-analytics-project-scope-"))
+    process.env.XDG_DATA_HOME = path.join(tempDirectory, "user-data")
+    const projectARoot = path.join(tempDirectory, "project-a")
+    const projectBRoot = path.join(tempDirectory, "project-b")
+    setActiveProjectRoot(projectARoot)
+    const projectAPaths = getProjectPaths()
+    const projectAStorePath = getAnalyticsStorePath()
+
+    setActiveProjectRoot(projectBRoot)
+    await upsertAnalyticsSession(
+      { sessionId: "origin-session", status: "completed" },
+      projectAPaths
+    )
+
+    const projectAStore = JSON.parse(await readFile(projectAStorePath, "utf8"))
+    expect(projectAStore.sessions["origin-session"]).toMatchObject({
+      sessionId: "origin-session",
+      status: "completed",
+    })
+    await expect(readAnalyticsStore()).resolves.toMatchObject({ sessions: {} })
   })
   it("backfills sessions from legacy project-local logs without moving the logs", async () => {
     tempDirectory = await mkdtemp(path.join(os.tmpdir(), "bmad-legacy-logs-"))

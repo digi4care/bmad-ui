@@ -532,11 +532,21 @@ export async function handleWorkflowRoutes(
         worktreePath: session.worktreePath,
       })
 
-      await startRuntimeSession(session, {
-        upsertSession: upsertAnalyticsSession,
-        toAnalyticsUpdate: sessionToAnalyticsUpdate,
-        persistSessionAnalytics,
-      })
+      try {
+        await startRuntimeSession(session, {
+          upsertSession: upsertAnalyticsSession,
+          toAnalyticsUpdate: sessionToAnalyticsUpdate,
+          persistSessionAnalytics,
+        })
+      } catch (startError) {
+        session.status = "failed"
+        session.error = `Failed to start session: ${String(startError)}`
+        session.endedAt = new Date().toISOString()
+        await upsertAnalyticsSession(sessionToAnalyticsUpdate(session))
+        res.writeHead(500, { "Content-Type": "application/json" })
+        res.end(JSON.stringify({ error: session.error }))
+        return true
+      }
       setActiveWorkflowSkill(skill)
 
       res.writeHead(202, { "Content-Type": "application/json" })

@@ -5,6 +5,7 @@ import { mkdir, open, readFile, rename, rm, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { acquireStartLock } from "./start-lock.mjs"
+import { persistChildPid } from "./persist-child-pid.mjs"
 
 const nodeMajor = Number(process.versions.node.split(".")[0])
 if (nodeMajor < 24 || nodeMajor === 25) {
@@ -92,8 +93,12 @@ async function startService() {
     await removeIfCurrent(record)
     throw new Error(formatStartupFailure(failure))
   }
-  record.pid = child.pid
-  await writeInstanceRecord(record)
+  await persistChildPid(record, child, {
+    writeRecord: writeInstanceRecord,
+    stopTree: stopStartupServiceTree,
+    readRecord: readInstanceRecord,
+    removeRecord: () => rm(instancePath, { force: true }),
+  })
   child.unref()
 
   const startupAbort = new AbortController()

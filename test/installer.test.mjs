@@ -9,6 +9,39 @@ import { fileURLToPath } from "node:url";
 import { acquireStartLock } from "../bin/start-lock.mjs";
 const projectRoot = fileURLToPath(new URL("../", import.meta.url));
 
+test("a failed PID record write stops the launched process and only removes its own record", async () => {
+	let persistChildPid;
+	try {
+		({ persistChildPid } = await import("../bin/persist-child-pid.mjs"));
+	} catch {
+		assert.fail("PID record rollback behavior is not implemented");
+	}
+
+	for (const { currentSecret, shouldRemove } of [
+		{ currentSecret: "this-launch", shouldRemove: true },
+		{ currentSecret: "another-launch", shouldRemove: false },
+	]) {
+		const record = { pid: null, controlSecret: "this-launch" };
+		let current = { pid: null, controlSecret: currentSecret };
+		let stoppedPid;
+		let removed = false;
+
+		await assert.rejects(
+			persistChildPid(record, { pid: 12345 }, {
+				writeRecord: async () => { throw new Error("disk full"); },
+				stopTree: async (child) => { stoppedPid = child.pid; },
+				readRecord: async () => current,
+				removeRecord: async () => { removed = true; current = null; },
+			}),
+			/disk full/,
+		);
+
+		assert.equal(stoppedPid, 12345);
+		assert.equal(removed, shouldRemove);
+		assert.equal(current?.controlSecret, shouldRemove ? undefined : currentSecret);
+	}
+});
+
 test("npm package includes pnpm workspace policy", () => {
 	const packOutput = execSync("npm pack --dry-run --json --ignore-scripts", {
 		cwd: projectRoot,

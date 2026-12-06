@@ -14,7 +14,7 @@ const execFileAsync = (file: string, args: readonly string[], options: { cwd: st
   return execFilePromisified(file, args, options)
 }
 
-export function createChildLaunchGate() {
+export function createChildLaunchGate(): ChildLaunchGate {
   let admissionOpen = true
   return {
     admit(): boolean {
@@ -341,38 +341,79 @@ export function buildAgentCommand(model: string, promptFilePath: string): string
 
 // TODO Story 11.5: replace local type alias with import from ../analytics
 type SessionAnalyticsHandlers = {
-  upsertSession: (update: { sessionId: string; [key: string]: unknown }) => Promise<void>
+  upsertSession: (
+    update: { sessionId: string; [key: string]: unknown },
+    projectPaths?: ReturnType<typeof getProjectPaths>
+  ) => Promise<void>
   toAnalyticsUpdate: (session: RuntimeSession) => { sessionId: string; [key: string]: unknown }
-  persistSessionAnalytics: (session: RuntimeSession) => Promise<void>
+  persistSessionAnalytics: (
+    session: RuntimeSession,
+    projectPaths?: ReturnType<typeof getProjectPaths>
+  ) => Promise<void>
+}
+
+export interface ChildLaunchGate {
+  admit(): boolean
+  close(): void
+  assertOpen(): void
+}
+
+async function finalizeRejectedLaunch(
+  session: RuntimeSession,
+  analytics: SessionAnalyticsHandlers,
+  projectPaths: ReturnType<typeof getProjectPaths>,
+  admissionError: unknown
+): Promise<void> {
+  session.status = "failed"
+  session.error = String(admissionError)
+  session.endedAt = new Date().toISOString()
+  session.exitCode = -1
+  await analytics.upsertSession(analytics.toAnalyticsUpdate(session), projectPaths)
+  await analytics.persistSessionAnalytics(session, projectPaths)
 }
 
 export async function startRuntimeSession(
   session: RuntimeSession,
-  analytics: SessionAnalyticsHandlers
+  analytics: SessionAnalyticsHandlers,
+  launchGate: Pick<ChildLaunchGate, "assertOpen"> = serviceChildLaunchGate
 ): Promise<void> {
-  const { projectRoot } = getProjectPaths()
+  launchGate.assertOpen()
+  const projectPaths = getProjectPaths()
+  const { projectRoot } = projectPaths
   session.status = "running"
   session.startedAt = new Date().toISOString()
   session.endedAt = null
   session.exitCode = null
   session.error = null
-  await analytics.upsertSession(analytics.toAnalyticsUpdate(session))
+  await analytics.upsertSession(analytics.toAnalyticsUpdate(session), projectPaths)
+
+  try {
+    launchGate.assertOpen()
+  } catch (admissionError) {
+    await finalizeRejectedLaunch(session, analytics, projectPaths, admissionError)
+    throw admissionError
+  }
 
   // Auto-update sprint-status.yaml when a dev-story session starts
   if (session.skill === "bmad-dev-story" && session.storyId) {
-    await updateSprintStoryStatus(session.storyId, "in-progress")
+    await updateSprintStoryStatus(session.storyId, "in-progress", projectPaths.sprintStatusFile)
+    try {
+      launchGate.assertOpen()
+    } catch (admissionError) {
+      await updateSprintStoryStatus(session.storyId, "ready-for-dev", projectPaths.sprintStatusFile)
+      await finalizeRejectedLaunch(session, analytics, projectPaths, admissionError)
+      throw admissionError
+    }
   }
 
-  assertChildLaunchAdmissionOpen()
+  launchGate.assertOpen()
   const stageProcess = spawn(session.command, {
     cwd: projectRoot,
     detached: process.platform !== "win32",
     shell: true,
     env: process.env,
   })
-  // Only set runningProcess if nothing is currently tracked (legacy single-
-  // process APIs: stdin forwarding and /kill). With parallel sessions the
-  // first started process is the one that "owns" those APIs.
+
   if (!runningProcess) {
     runningProcess = stageProcess
     runningProcessKind = "stage"
@@ -406,8 +447,8 @@ export async function startRuntimeSession(
     if (!isCancelled && code !== 0 && !session.error) {
       session.error = `Agent command exited with code ${code}`
     }
-    await analytics.upsertSession(analytics.toAnalyticsUpdate(session))
-    await analytics.persistSessionAnalytics(session)
+    await analytics.upsertSession(analytics.toAnalyticsUpdate(session), projectPaths)
+    await analytics.persistSessionAnalytics(session, projectPaths)
     // Only reset the single-process handle if this session owns it
     if (runningProcess === stageProcess) {
       resetRunningProcessState()
@@ -417,9 +458,17 @@ export async function startRuntimeSession(
     // Auto-update sprint-status.yaml when a dev-story or code-review session ends
     if (!isCancelled && session.storyId) {
       if (session.skill === "bmad-dev-story" && code === 0) {
-        await updateSprintStoryStatus(session.storyId, "review")
+        await updateSprintStoryStatus(
+          session.storyId,
+          "review",
+          projectPaths.sprintStatusFile
+        )
       } else if (session.skill === "bmad-code-review" && code === 0) {
-        await updateSprintStoryStatus(session.storyId, "done")
+        await updateSprintStoryStatus(
+          session.storyId,
+          "done",
+          projectPaths.sprintStatusFile
+        )
       }
     }
 
@@ -611,8 +660,8 @@ export async function startRuntimeSession(
         flag: "a",
       })
     }
-    await analytics.upsertSession(analytics.toAnalyticsUpdate(session))
-    await analytics.persistSessionAnalytics(session)
+    await analytics.upsertSession(analytics.toAnalyticsUpdate(session), projectPaths)
+    await analytics.persistSessionAnalytics(session, projectPaths)
     if (runningProcess === stageProcess) {
       resetRunningProcessState()
     }

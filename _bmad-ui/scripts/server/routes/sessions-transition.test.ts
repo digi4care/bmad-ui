@@ -10,6 +10,8 @@ import { handleSessionRoutes } from "./sessions.ts"
 const gates = vi.hoisted(() => ({
   analyticsReadRoots: [] as string[],
   runtimeStartRoots: [] as string[],
+  analyticsPersistRoots: [] as string[],
+  analyticsUpdateRoots: [] as string[],
 }))
 
 vi.mock("../analytics/index.ts", () => ({
@@ -29,7 +31,9 @@ vi.mock("../analytics/index.ts", () => ({
     error: null,
     userMessages: [],
   }),
-  persistSessionAnalytics: vi.fn(async () => {}),
+  persistSessionAnalytics: vi.fn(async () => {
+    gates.analyticsPersistRoots.push(getActiveProjectRoot() ?? "")
+  }),
   readAnalyticsStore: vi.fn(async () => {
     const root = getActiveProjectRoot() ?? ""
     gates.analyticsReadRoots.push(root)
@@ -43,7 +47,9 @@ vi.mock("../analytics/index.ts", () => ({
     }
   }),
   sessionToAnalyticsUpdate: (session: { id: string }) => ({ sessionId: session.id }),
-  upsertAnalyticsSession: vi.fn(async () => {}),
+  upsertAnalyticsSession: vi.fn(async () => {
+    gates.analyticsUpdateRoots.push(getActiveProjectRoot() ?? "")
+  }),
 }))
 
 vi.mock("../runtime/index.ts", async (importOriginal) => {
@@ -63,6 +69,8 @@ afterEach(() => {
   runningSessionProcesses.clear()
   gates.analyticsReadRoots.length = 0
   gates.runtimeStartRoots.length = 0
+  gates.analyticsPersistRoots.length = 0
+  gates.analyticsUpdateRoots.length = 0
 })
 
 function response() {
@@ -117,5 +125,36 @@ describe("session project transition coordination", () => {
     expect(startResponse.statusCode).toBe(202)
     expect(gates.analyticsReadRoots).toEqual([projectB])
     expect(gates.runtimeStartRoots).toEqual([projectB])
+  })
+  it("serializes abort reads, cancellation, and persistence across a project transition", async () => {
+    const projectA = "/projects/alpha"
+    const projectB = "/projects/beta"
+    setActiveProjectRoot(projectA)
+
+    const transitionStarted = Promise.withResolvers<void>()
+    const releaseTransition = Promise.withResolvers<void>()
+    const transition = withProjectTransition(async () => {
+      transitionStarted.resolve()
+      await releaseTransition.promise
+      setActiveProjectRoot(projectB)
+    })
+    await transitionStarted.promise
+
+    const abortResponse = response()
+    const abort = handleSessionRoutes(
+      new URL("http://localhost/api/session/session-1/abort"),
+      postRequest(),
+      abortResponse.res
+    )
+
+    expect(gates.analyticsReadRoots).toEqual([])
+    releaseTransition.resolve()
+    const [abortHandled] = await Promise.all([abort, transition])
+    expect(abortHandled).toBe(true)
+
+    expect(abortResponse.statusCode).toBe(200)
+    expect(gates.analyticsReadRoots).toEqual([projectB])
+    expect(gates.analyticsUpdateRoots).toEqual([projectB])
+    expect(gates.analyticsPersistRoots).toEqual([projectB])
   })
 })

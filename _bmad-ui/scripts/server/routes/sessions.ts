@@ -296,36 +296,38 @@ export async function handleSessionRoutes(
   const sessionAbortMatch = SESSION_ABORT_PATH_REGEX.exec(requestUrl.pathname)
   if (sessionAbortMatch && req.method === "POST") {
     try {
-      const sessionId = decodeURIComponent(sessionAbortMatch[1])
-      const abortStore = await readAnalyticsStore()
-      const abortAnalyticsSession = abortStore.sessions[sessionId]
+      await withProjectTransition(async () => {
+        const sessionId = decodeURIComponent(sessionAbortMatch[1])
+        const abortStore = await readAnalyticsStore()
+        const abortAnalyticsSession = abortStore.sessions[sessionId]
 
-      if (!abortAnalyticsSession) {
-        res.writeHead(404, { "Content-Type": "application/json" })
-        res.end(JSON.stringify({ error: `session not found: ${sessionId}` }))
-        return true
-      }
-
-      const session = analyticsToRuntimeSession(abortAnalyticsSession)
-
-      const processForSession = runningSessionProcesses.get(sessionId)
-      if (processForSession) {
-        runningSessionProcesses.delete(sessionId)
-        if (runningProcess === processForSession) {
-          resetRunningProcessState()
+        if (!abortAnalyticsSession) {
+          res.writeHead(404, { "Content-Type": "application/json" })
+          res.end(JSON.stringify({ error: `session not found: ${sessionId}` }))
+          return
         }
-        processForSession.kill()
-      }
 
-      session.status = "cancelled"
-      session.error = "Cancelled by user"
-      session.endedAt = new Date().toISOString()
-      session.exitCode = session.exitCode ?? -1
-      await upsertAnalyticsSession(sessionToAnalyticsUpdate(session))
-      await persistSessionAnalytics(session)
+        const session = analyticsToRuntimeSession(abortAnalyticsSession)
 
-      res.writeHead(200, { "Content-Type": "application/json" })
-      res.end(JSON.stringify({ status: "aborted", sessionId }))
+        const processForSession = runningSessionProcesses.get(sessionId)
+        if (processForSession) {
+          runningSessionProcesses.delete(sessionId)
+          if (runningProcess === processForSession) {
+            resetRunningProcessState()
+          }
+          processForSession.kill()
+        }
+
+        session.status = "cancelled"
+        session.error = "Cancelled by user"
+        session.endedAt = new Date().toISOString()
+        session.exitCode = session.exitCode ?? -1
+        await upsertAnalyticsSession(sessionToAnalyticsUpdate(session))
+        await persistSessionAnalytics(session)
+
+        res.writeHead(200, { "Content-Type": "application/json" })
+        res.end(JSON.stringify({ status: "aborted", sessionId }))
+      })
     } catch (sessionAbortError) {
       res.writeHead(500, { "Content-Type": "application/json" })
       res.end(JSON.stringify({ error: String(sessionAbortError) }))
