@@ -5,6 +5,10 @@ import { Readable, Writable } from "node:stream"
 import * as acp from "@agentclientprotocol/sdk"
 import type { HarnessRuntimeConfig } from "./harness-registry.ts"
 
+import { assertChildLaunchAdmissionOpen, stopRuntimeProcessTrees } from "./runtime/sessions.ts"
+
+export const runningHarnessChecks = new Set<ChildProcess>()
+
 const DEFAULT_INITIALIZE_TIMEOUT_MS = 15_000
 const CHILD_STOP_TIMEOUT_MS = 1_000
 const CHILD_EXIT_CLASSIFICATION_GRACE_MS = 250
@@ -78,6 +82,7 @@ export async function checkHarnessConnection(
     )
   }
 
+  assertChildLaunchAdmissionOpen()
   let child: ChildProcess
   try {
     child = spawn(harness.command, harness.args, {
@@ -86,6 +91,7 @@ export async function checkHarnessConnection(
       shell: false,
       stdio: ["pipe", "pipe", "ignore"],
       windowsHide: true,
+      detached: process.platform !== "win32",
     })
   } catch {
     return failure(
@@ -94,6 +100,7 @@ export async function checkHarnessConnection(
       startedAt
     )
   }
+  runningHarnessChecks.add(child)
 
   let timeout: ReturnType<typeof setTimeout> | undefined
   const spawned = new Promise<CheckOutcome>((resolve) => {
@@ -149,7 +156,11 @@ export async function checkHarnessConnection(
     }
   } finally {
     if (timeout) clearTimeout(timeout)
-    await stopChild(child)
+    try {
+      await stopChild(child)
+    } finally {
+      runningHarnessChecks.delete(child)
+    }
   }
 
   switch (outcome.type) {
@@ -209,25 +220,6 @@ function failure(
 }
 
 async function stopChild(child: ChildProcess): Promise<void> {
-  if (child.exitCode !== null || child.signalCode !== null || !child.pid) return
-  child.kill("SIGTERM")
-  await waitForExit(child, CHILD_STOP_TIMEOUT_MS)
-  if (child.exitCode === null && child.signalCode === null) {
-    child.kill("SIGKILL")
-    await waitForExit(child, CHILD_STOP_TIMEOUT_MS)
-  }
+  await stopRuntimeProcessTrees([child], CHILD_STOP_TIMEOUT_MS, CHILD_STOP_TIMEOUT_MS)
 }
 
-function waitForExit(child: ChildProcess, timeoutMs: number): Promise<void> {
-  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve()
-  return new Promise((resolve) => {
-    const timer = setTimeout(done, timeoutMs)
-    const onExit = () => done()
-    function done() {
-      clearTimeout(timer)
-      child.off("exit", onExit)
-      resolve()
-    }
-    child.once("exit", onExit)
-  })
-}

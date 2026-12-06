@@ -127,7 +127,14 @@ export class HarnessRegistry {
       try {
         await this.save(harnesses)
       } catch (error) {
-        await this.clearSecrets(id, secrets)
+        const cleanupErrors = await this.clearSecrets(id, secrets)
+        if (cleanupErrors.length > 0) {
+          throw new AggregateError(
+            [error, ...cleanupErrors],
+            "Harness creation failed and secret cleanup was incomplete",
+            { cause: error }
+          )
+        }
         throw error
       }
       return this.toSummary(harness)
@@ -144,9 +151,17 @@ export class HarnessRegistry {
       const previous = harnesses[index]
       const previousValues: Record<string, { storage: SecretStorageMode; value: string | null }> =
         {}
-      for (const [name, value] of Object.entries(parsed.env)) {
+      const affectedSecretNames = new Set(
+        Object.entries(parsed.env)
+          .filter(([, value]) => value !== null)
+          .map(([name]) => name)
+      )
+      for (const name of Object.keys(previous.secrets)) {
+        if (!Object.hasOwn(parsed.env, name)) affectedSecretNames.add(name)
+      }
+      for (const name of affectedSecretNames) {
         const storage = previous.secrets[name]
-        if (value === null || !storage) continue
+        if (!storage) continue
         try {
           previousValues[name] = {
             storage,
@@ -174,26 +189,93 @@ export class HarnessRegistry {
       try {
         await this.save(harnesses)
       } catch (error) {
+        const rollbackErrors: unknown[] = []
+        harnesses[index] = previous
         for (const [name, value] of Object.entries(parsed.env)) {
           if (value === null) continue
           const previousValue = previousValues[name]
           if (previousValue && previousValue.value !== null) {
             if (secrets[name] !== previousValue.storage) {
-              await this.secretStore.delete(id, name, secrets[name])
+              try {
+                await this.secretStore.delete(id, name, secrets[name])
+              } catch (rollbackError) {
+                rollbackErrors.push(rollbackError)
+              }
             }
-            await this.restoreSecret(id, name, previousValue.value, previousValue.storage)
+            try {
+              await this.restoreSecret(id, name, previousValue.value, previousValue.storage)
+            } catch (rollbackError) {
+              rollbackErrors.push(rollbackError)
+            }
           } else {
-            await this.secretStore.delete(id, name, secrets[name])
+            try {
+              await this.secretStore.delete(id, name, secrets[name])
+            } catch (rollbackError) {
+              rollbackErrors.push(rollbackError)
+            }
           }
+        }
+        if (rollbackErrors.length > 0) {
+          throw new AggregateError(
+            [error, ...rollbackErrors],
+            "Harness settings save failed and secret rollback was incomplete"
+          )
         }
         throw error
       }
       const unavailableSystemSecrets = new Set(
         Object.entries(previousValues)
-          .filter(([name, value]) => previous.secrets[name] === "system" && value.value === null)
+          .filter(
+            ([name, value]) =>
+              previous.secrets[name] === "system" &&
+              value.value === null &&
+              Object.hasOwn(parsed.env, name)
+          )
           .map(([name]) => name)
       )
-      await this.deleteRemovedSecrets(id, previous.secrets, secrets, unavailableSystemSecrets)
+      try {
+        await this.deleteRemovedSecrets(id, previous.secrets, secrets, unavailableSystemSecrets)
+      } catch (error) {
+        const rollbackErrors: unknown[] = []
+        harnesses[index] = previous
+        try {
+          await this.save(harnesses)
+        } catch (rollbackError) {
+          rollbackErrors.push(rollbackError)
+        }
+        for (const name of affectedSecretNames) {
+          const previousValue = previousValues[name]
+          const nextStorage = secrets[name]
+          if (previousValue && previousValue.value !== null) {
+            if (nextStorage && nextStorage !== previousValue.storage) {
+              try {
+                await this.secretStore.delete(id, name, nextStorage)
+              } catch (rollbackError) {
+                rollbackErrors.push(rollbackError)
+              }
+            }
+            try {
+              await this.restoreSecret(id, name, previousValue.value, previousValue.storage)
+            } catch (rollbackError) {
+              rollbackErrors.push(rollbackError)
+            }
+          } else if (nextStorage) {
+            try {
+              await this.secretStore.delete(id, name, nextStorage)
+            } catch (rollbackError) {
+              rollbackErrors.push(rollbackError)
+            }
+          }
+        }
+        if (rollbackErrors.length > 0) {
+          throw new AggregateError(
+            [error, ...rollbackErrors],
+            "Harness settings cleanup failed and rollback was incomplete",
+            { cause: error }
+          )
+        }
+        throw error
+      }
       return this.toSummary(updated)
     })
   }
@@ -214,10 +296,53 @@ export class HarnessRegistry {
       const harnesses = await this.load()
       const index = harnesses.findIndex((entry) => entry.id === id)
       if (index < 0) return false
-      const [removed] = harnesses.splice(index, 1)
-      await this.save(harnesses)
-      await this.clearSecrets(id, removed.secrets)
+      const removed = harnesses[index]
+      const secretValues = new Map<string, string>()
+      for (const [name, storage] of Object.entries(removed.secrets)) {
+        const value = await this.secretStore.get(id, name, storage)
+        if (value !== null) secretValues.set(name, value)
+      }
+
+      harnesses.splice(index, 1)
+
+      try {
+        await this.save(harnesses)
+      } catch (error) {
+        harnesses.splice(index, 0, removed)
+        throw error
+      }
+
+      const cleanupErrors = await this.clearSecrets(id, removed.secrets)
+      if (cleanupErrors.length > 0) {
+        const error =
+          cleanupErrors.length === 1
+            ? cleanupErrors[0]
+            : new AggregateError(cleanupErrors, "Unable to delete harness secrets")
+        const rollbackErrors: unknown[] = []
+        for (const [name, value] of secretValues) {
+          try {
+            await this.restoreSecret(id, name, value, removed.secrets[name])
+          } catch (rollbackError) {
+            rollbackErrors.push(rollbackError)
+          }
+        }
+        harnesses.splice(index, 0, removed)
+        try {
+          await this.save(harnesses)
+        } catch (rollbackError) {
+          rollbackErrors.push(rollbackError)
+        }
+        if (rollbackErrors.length > 0) {
+          throw new AggregateError(
+            [error, ...rollbackErrors],
+            "Harness removal failed and rollback was incomplete",
+            { cause: error }
+          )
+        }
+        throw error
+      }
       return true
+
     })
   }
 
@@ -312,10 +437,16 @@ export class HarnessRegistry {
   private async clearSecrets(
     id: string,
     secrets: Record<string, SecretStorageMode>
-  ): Promise<void> {
+  ): Promise<unknown[]> {
+    const errors: unknown[] = []
     for (const [name, storage] of Object.entries(secrets)) {
-      await this.secretStore.delete(id, name, storage)
+      try {
+        await this.secretStore.delete(id, name, storage)
+      } catch (error) {
+        errors.push(error)
+      }
     }
+    return errors
   }
 
   private async load(): Promise<z.infer<typeof STORED_HARNESS_SCHEMA>[]> {

@@ -13,19 +13,25 @@ import { SPRINT_STORY_STATUS_REGEX } from "../sprint/index.ts"
 import type { AgentSession, AnalyticsCostingData, SessionAnalyticsData } from "./costing.ts"
 import { parseTokenUsageFromLog, zeroUsage } from "./costing.ts"
 
-export function getAnalyticsStorePath(): string {
-  return path.join(getProjectPaths().agentsDir, "agent-sessions.json")
+export function getAnalyticsStorePath(
+  projectPaths: ReturnType<typeof getProjectPaths> = getProjectPaths()
+): string {
+  return path.join(projectPaths.agentsDir, "agent-sessions.json")
 }
 
 export const analyticsStorePath = getAnalyticsStorePath()
 export const agentSessionsPath = analyticsStorePath
 
-export function getLegacyAnalyticsStorePaths(): string[] {
-  return [path.join(getProjectPaths().projectRoot, "_bmad-ui", "agents", "agent-sessions.json")]
+export function getLegacyAnalyticsStorePaths(
+  projectPaths: ReturnType<typeof getProjectPaths> = getProjectPaths()
+): string[] {
+  return [path.join(projectPaths.projectRoot, "_bmad-ui", "agents", "agent-sessions.json")]
 }
 
-export function getAnalyticsStorePaths(): string[] {
-  return [getAnalyticsStorePath(), ...getLegacyAnalyticsStorePaths()]
+export function getAnalyticsStorePaths(
+  projectPaths: ReturnType<typeof getProjectPaths> = getProjectPaths()
+): string[] {
+  return [getAnalyticsStorePath(projectPaths), ...getLegacyAnalyticsStorePaths(projectPaths)]
 }
 
 export type AnalyticsStore = {
@@ -147,8 +153,12 @@ export async function parseRuntimeStateRobust(): Promise<RuntimeState | null> {
   }
 }
 
-export async function readAnalyticsStore(): Promise<AnalyticsStore> {
-  const storePaths = getAnalyticsStorePaths().filter((candidatePath) => existsSync(candidatePath))
+export async function readAnalyticsStore(
+  projectPaths: ReturnType<typeof getProjectPaths> = getProjectPaths()
+): Promise<AnalyticsStore> {
+  const storePaths = getAnalyticsStorePaths(projectPaths).filter((candidatePath) =>
+    existsSync(candidatePath)
+  )
   if (storePaths.length === 0) {
     return { sessions: {} }
   }
@@ -207,16 +217,20 @@ export async function readAnalyticsStore(): Promise<AnalyticsStore> {
   }
 }
 
-export async function persistAnalyticsStore(store: AnalyticsStore): Promise<void> {
-  const storePath = getAnalyticsStorePath()
+export async function persistAnalyticsStore(
+  store: AnalyticsStore,
+  projectPaths: ReturnType<typeof getProjectPaths> = getProjectPaths()
+): Promise<void> {
+  const storePath = getAnalyticsStorePath(projectPaths)
   await mkdir(path.dirname(storePath), { recursive: true })
   await writeFile(storePath, `${JSON.stringify(store, null, 2)}\n`)
 }
 
 export async function upsertAnalyticsSession(
-  update: Partial<SessionAnalyticsData> & { sessionId: string }
+  update: Partial<SessionAnalyticsData> & { sessionId: string },
+  projectPaths: ReturnType<typeof getProjectPaths> = getProjectPaths()
 ): Promise<void> {
-  const store = await readAnalyticsStore()
+  const store = await readAnalyticsStore(projectPaths)
   const existing = store.sessions[update.sessionId] ?? {
     sessionId: update.sessionId,
     storyId: null,
@@ -229,7 +243,7 @@ export async function upsertAnalyticsSession(
     usage: zeroUsage(),
   }
   store.sessions[update.sessionId] = { ...existing, ...update }
-  await persistAnalyticsStore(store)
+  await persistAnalyticsStore(store, projectPaths)
 }
 
 export function analyticsToRuntimeSession(s: SessionAnalyticsData): RuntimeSession {
@@ -273,7 +287,10 @@ export function sessionToAnalyticsUpdate(
   }
 }
 
-export async function persistSessionAnalytics(session: RuntimeSession): Promise<void> {
+export async function persistSessionAnalytics(
+  session: RuntimeSession,
+  projectPaths: ReturnType<typeof getProjectPaths> = getProjectPaths()
+): Promise<void> {
   const { logPath } = session
   if (!logPath) {
     return
@@ -284,10 +301,13 @@ export async function persistSessionAnalytics(session: RuntimeSession): Promise<
   try {
     const logContent = await readFile(logPath, "utf8")
     const usage = parseTokenUsageFromLog(logContent)
-    await upsertAnalyticsSession({
-      ...sessionToAnalyticsUpdate(session),
-      usage,
-    })
+    await upsertAnalyticsSession(
+      {
+        ...sessionToAnalyticsUpdate(session),
+        usage,
+      },
+      projectPaths
+    )
   } catch {
     // ignore — analytics persistence is best-effort
   }

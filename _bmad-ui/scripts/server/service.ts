@@ -1,3 +1,4 @@
+import type { ChildProcess } from "node:child_process"
 import { timingSafeEqual } from "node:crypto"
 import { createReadStream, existsSync, statSync } from "node:fs"
 import { readFile } from "node:fs/promises"
@@ -9,11 +10,15 @@ import { setActiveProjectRoot } from "./project-context.ts"
 import { createProjectRegistry } from "./project-registry.ts"
 import { handleApiRequest } from "./routes/index.ts"
 import {
+  serviceChildLaunchGate,
+  isChildLaunchRequest,
   runningProcess,
   runningSessionProcesses,
   stopRuntimeProcessTrees,
 } from "./runtime/index.ts"
 import { ServiceSecurity } from "./service-security.ts"
+
+import { runningHarnessChecks } from "./harness-connection.ts"
 
 const HOST = "127.0.0.1"
 const CONTROL_STATUS_PATH = "/__bmad/control/status"
@@ -53,6 +58,7 @@ const instanceRecord = await readInstanceRecord(instancePath)
 const registry = createProjectRegistry()
 const security = new ServiceSecurity({ origin })
 let serverClosing = false
+
 
 if (!existsSync(path.join(DIST_DIRECTORY, "index.html"))) {
   throw new Error(`Built UI not found at ${DIST_DIRECTORY}; run the global app build first`)
@@ -104,6 +110,10 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse) {
   }
 
   if (requestUrl.pathname.startsWith("/api/")) {
+    if (isChildLaunchRequest(requestUrl.pathname, req.method) && !serviceChildLaunchGate.admit()) {
+      sendJson(res, 503, { error: "Service is shutting down" })
+      return
+    }
     await handleApiRequest(requestUrl, req, res, { security, projectRegistry: registry })
     return
   }
@@ -193,12 +203,11 @@ async function restoreActiveProject() {
 async function shutdown() {
   if (serverClosing) return
   serverClosing = true
-  const children = new Set([
-    ...runningSessionProcesses.values(),
-    ...(runningProcess ? [runningProcess] : []),
-  ])
-  const liveChildren = [...children].filter(
-    (child) => child.exitCode === null && child.signalCode === null
+  serviceChildLaunchGate.close()
+  const liveChildren = snapshotShutdownChildren(
+    runningSessionProcesses.values(),
+    runningProcess,
+    runningHarnessChecks
   )
 
   await stopRuntimeProcessTrees(liveChildren, CHILD_STOP_TIMEOUT_MS, CHILD_FORCE_STOP_TIMEOUT_MS)
@@ -207,6 +216,19 @@ async function shutdown() {
   server.closeIdleConnections()
   setTimeout(() => server.closeAllConnections(), CHILD_FORCE_STOP_TIMEOUT_MS).unref()
 }
+
+export function snapshotShutdownChildren(
+  sessionChildren: Iterable<ChildProcess>,
+  processChild: ChildProcess | null,
+  harnessChildren: Iterable<ChildProcess>
+): ChildProcess[] {
+  const children = new Set(sessionChildren)
+  if (processChild) children.add(processChild)
+  for (const child of harnessChildren) children.add(child)
+  return [...children]
+}
+
+
 
 function getRequestUrl(req: IncomingMessage): URL | null {
   if (!req.url) return null

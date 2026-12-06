@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http"
 import { resolveProjectIdentity } from "../platform-paths.ts"
 import { setActiveProjectRoot } from "../project-context.ts"
-import type { ProjectRecord, ProjectRegistry } from "../project-registry.ts"
+import { withProjectTransition, type ProjectRecord, type ProjectRegistry } from "../project-registry.ts"
 import { runningProcess, runningSessionProcesses } from "../runtime/index.ts"
 
 const MAX_REQUEST_BYTES = 1_048_576
@@ -13,27 +13,31 @@ export async function handleProjectRoutes(
   registry: ProjectRegistry
 ): Promise<boolean> {
   if (requestUrl.pathname === "/api/projects" && req.method === "GET") {
-    await registry.load()
-    const state = registry.getState()
-    const savedActive = state.recentProjects.find((project) => project.id === state.activeProjectId)
-    let activeProject: ProjectRecord | null = null
+    await withProjectTransition(async () => {
+      await registry.load()
+      const state = registry.getState()
+      const savedActive = state.recentProjects.find(
+        (project) => project.id === state.activeProjectId
+      )
+      let activeProject: ProjectRecord | null = null
 
-    if (savedActive) {
-      try {
-        const canonicalPath = await resolveProjectIdentity(savedActive.path)
-        if (canonicalPath === savedActive.id) {
-          activeProject = savedActive
-          setActiveProjectRoot(canonicalPath)
+      if (savedActive) {
+        try {
+          const canonicalPath = await resolveProjectIdentity(savedActive.path)
+          if (canonicalPath === savedActive.id) {
+            activeProject = savedActive
+            setActiveProjectRoot(canonicalPath)
+          }
+        } catch {
+          // A missing or moved project remains in recents for explicit relinking.
         }
-      } catch {
-        // A missing or moved project remains in recents for explicit relinking.
       }
-    }
 
-    if (!activeProject) setActiveProjectRoot(null)
-    sendJson(res, 200, {
-      activeProject,
-      recentProjects: state.recentProjects,
+      if (!activeProject) setActiveProjectRoot(null)
+      sendJson(res, 200, {
+        activeProject,
+        recentProjects: state.recentProjects,
+      })
     })
     return true
   }
@@ -46,20 +50,22 @@ export async function handleProjectRoutes(
       return true
     }
 
-    try {
-      const currentState = await registry.load()
-      const targetIdentity = await resolveProjectIdentity(payload.path)
-      if (currentState.activeProjectId !== targetIdentity && hasRunningAgentProcess()) {
-        sendJson(res, 409, { error: "Stop running sessions before switching projects" })
-        return true
-      }
+    await withProjectTransition(async () => {
+      try {
+        const currentState = await registry.load()
+        const targetIdentity = await resolveProjectIdentity(payload.path as string)
+        if (currentState.activeProjectId !== targetIdentity && hasRunningAgentProcess()) {
+          sendJson(res, 409, { error: "Stop running sessions before switching projects" })
+          return
+        }
 
-      const project = await registry.open(payload.path)
-      setActiveProjectRoot(project.path)
-      sendJson(res, 200, await getProjectState(registry, project))
-    } catch (error) {
-      sendJson(res, 400, { error: errorMessage(error) })
-    }
+        const project = await registry.open(payload.path as string)
+        setActiveProjectRoot(project.path)
+        sendJson(res, 200, await getProjectState(registry, project))
+      } catch (error) {
+        sendJson(res, 400, { error: errorMessage(error) })
+      }
+    })
     return true
   }
 
@@ -71,24 +77,26 @@ export async function handleProjectRoutes(
       return true
     }
 
-    try {
-      const currentState = await registry.load()
-      const target = currentState.recentProjects.find((project) => project.id === payload.id)
-      if (target) {
-        const targetIdentity = await resolveProjectIdentity(target.path)
-        if (currentState.activeProjectId !== targetIdentity && hasRunningAgentProcess()) {
-          sendJson(res, 409, { error: "Stop running sessions before switching projects" })
-          return true
+    await withProjectTransition(async () => {
+      try {
+        const currentState = await registry.load()
+        const target = currentState.recentProjects.find((project) => project.id === payload.id)
+        if (target) {
+          const targetIdentity = await resolveProjectIdentity(target.path)
+          if (currentState.activeProjectId !== targetIdentity && hasRunningAgentProcess()) {
+            sendJson(res, 409, { error: "Stop running sessions before switching projects" })
+            return
+          }
         }
-      }
 
-      const project = await registry.activate(payload.id)
-      setActiveProjectRoot(project.path)
-      sendJson(res, 200, await getProjectState(registry, project))
-    } catch (error) {
-      const message = errorMessage(error)
-      sendJson(res, message.startsWith("Unknown project:") ? 404 : 409, { error: message })
-    }
+        const project = await registry.activate(payload.id as string)
+        setActiveProjectRoot(project.path)
+        sendJson(res, 200, await getProjectState(registry, project))
+      } catch (error) {
+        const message = errorMessage(error)
+        sendJson(res, message.startsWith("Unknown project:") ? 404 : 409, { error: message })
+      }
+    })
     return true
   }
 

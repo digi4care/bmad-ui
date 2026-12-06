@@ -8,7 +8,13 @@ import path from "node:path"
 import { after, describe, it } from "node:test"
 import { fileURLToPath } from "node:url"
 import { resolveUserDirectories } from "../platform-paths.ts"
-import { stopRuntimeProcessTrees, stopWindowsProcessTree } from "./sessions.ts"
+import {
+  assertChildLaunchAdmissionOpen,
+  createChildLaunchGate,
+  isChildLaunchRequest,
+  stopRuntimeProcessTrees,
+  stopWindowsProcessTree,
+} from "./sessions.ts"
 
 const temporaryRoots = []
 const launcherPath = path.resolve(
@@ -210,6 +216,39 @@ describe("launcher and process-tree lifecycle", () => {
       }
     }
   })
+  it("closes child-launch admission without waiting for stalled admitted requests", async () => {
+    const gate = createChildLaunchGate()
+    assertChildLaunchAdmissionOpen()
+    const admitted = gate.admit()
+    assert.equal(admitted, true)
+    const childLaunchRoutes = [
+      "/api/orchestrator/run",
+      "/api/session/id/start",
+      "/api/session/id/input",
+      "/api/harnesses/id/check",
+      "/api/workflow/run-skill",
+    ]
+    for (const pathname of childLaunchRoutes) {
+      assert.equal(isChildLaunchRequest(pathname, "POST"), true, `${pathname} is gated`)
+    }
+    assert.equal(isChildLaunchRequest("/api/session/id/input", undefined), false)
+
+    let resumeStalledRequest
+    const children = []
+    const stalledRequest = new Promise((resolve) => {
+      resumeStalledRequest = resolve
+    }).then(() => {
+      gate.assertOpen()
+      children.push("late child")
+    })
+    assert.equal(gate.close(), undefined, "closing admission must not await admitted handlers")
+    const childrenAtSnapshot = [...children]
+    assert.equal(gate.admit(), false, "shutdown closes admission synchronously")
+    assert.doesNotThrow(assertChildLaunchAdmissionOpen, "factory gates must be isolated")
+    resumeStalledRequest()
+    await assert.rejects(stalledRequest, /admission is closed/)
+    assert.deepEqual(children, childrenAtSnapshot, "a stalled request cannot spawn after the snapshot")
+  })
 
   it("waits for the Windows tree-aware force stop before signaling the root", async () => {
     const events = []
@@ -225,6 +264,71 @@ describe("launcher and process-tree lifecycle", () => {
 
     assert.deepEqual(events, ["grace-5000", "tree-123"])
   })
+
+  it("keeps an exited tracked root in the service shutdown snapshot", {
+    skip: process.platform === "win32",
+  }, async () => {
+    await ensureBuiltUiFixture()
+    const root = await temporaryRoot()
+    const child = spawn("sleep 30 >/dev/null 2>&1 & echo READY; exit", {
+      shell: true,
+      detached: true,
+      stdio: ["ignore", "pipe", "ignore"],
+    })
+    const processGroupId = child.pid
+    assert.ok(processGroupId, "spawned shell must have a process id")
+    const portProbe = createServer()
+    await new Promise((resolve) => portProbe.listen(0, "127.0.0.1", resolve))
+    const port = portProbe.address().port
+    await new Promise((resolve, reject) =>
+      portProbe.close((error) => (error ? reject(error) : resolve()))
+    )
+    const serviceUrl = new URL("../service.ts", import.meta.url).href
+    await writeFile(
+      path.join(root, "instance.json"),
+      JSON.stringify({ version: 1, pid: null, port, controlSecret: "x".repeat(32) })
+    )
+    const script = `const { snapshotShutdownChildren } = await import(${JSON.stringify(serviceUrl)}); const root = { pid: Number(process.env.TRACKED_PID), exitCode: 0, signalCode: null }; console.log("SNAPSHOT:" + snapshotShutdownChildren([root], null, []).includes(root)); process.exit(0)`
+    const serviceProbe = spawn(process.execPath, ["--input-type=module", "-e", script], {
+      env: {
+        ...process.env,
+        BMAD_UI_PORT: String(port),
+        BMAD_UI_INSTANCE_FILE: path.join(root, "instance.json"),
+        TRACKED_PID: String(processGroupId),
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+    })
+    const childClosed = once(child, "close")
+
+    try {
+      await once(child.stdout, "data")
+      await childClosed
+      assert.notEqual(child.exitCode, null, "tracked root must have exited")
+      let output = ""
+      let errorOutput = ""
+      serviceProbe.stdout.setEncoding("utf8")
+      serviceProbe.stderr.setEncoding("utf8")
+      serviceProbe.stdout.on("data", (chunk) => {
+        output += chunk
+      })
+      serviceProbe.stderr.on("data", (chunk) => {
+        errorOutput += chunk
+      })
+      const [serviceCode] = await once(serviceProbe, "close")
+      assert.equal(serviceCode, 0, errorOutput)
+      assert.match(output, /SNAPSHOT:true/)
+
+      await stopRuntimeProcessTrees([child], 5_000, 2_000)
+      assert.throws(() => process.kill(-processGroupId, 0), { code: "ESRCH" })
+    } finally {
+      try {
+        process.kill(-processGroupId, "SIGKILL")
+      } catch {
+        // The helper already stopped the group.
+      }
+    }
+  })
+
 
   it("terminates shell descendants within the graceful-stop deadline", {
     skip: process.platform === "win32",

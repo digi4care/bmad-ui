@@ -4,7 +4,7 @@ import { expect, test } from "@playwright/test";
 const HOME_LINK_LABEL = "BMAD UI";
 const HOME_ENTRY_PATH = "/";
 const NAV_LINKS = [
-	{ label: "Workflow", href: "/workflow" },
+	{ label: "Setup", href: "/setup" },
 	{ label: "Sessions", href: "/sessions" },
 	{ label: "Analytics", href: "/analytics" },
 ] as const;
