@@ -15,7 +15,7 @@
  */
 
 import { existsSync, readFileSync, writeFileSync, readdirSync } from "node:fs";
-import { join, dirname } from "node:path";
+import { join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import process from "node:process";
 import {
@@ -24,7 +24,6 @@ import {
 	isProjectWorkspace,
 	resolveAppPaths,
 } from "./session-paths.mjs";
-
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
 // ─── Paths ────────────────────────────────────────────────────────────────────
@@ -102,8 +101,9 @@ const MIN_HUMAN_CONTENT_LEN = 10;
 const AUTO_INJECTED_XML_RE =
 	/<(?:skill-context|reminder|context|current_datetime|invoked_skills|userRequest|system_notification|summary|available_skills|plan_mode)[^>]*>[\s\S]*?<\/(?:skill-context|reminder|context|current_datetime|invoked_skills|userRequest|system_notification|summary|available_skills|plan_mode)>/g;
 const GIT_COMMIT_RE =
-	/\bgit(?:\s+-c\s+(?:"[^"]*"|'[^']*'|\S+))*\s+commit\b/i;
-const GIT_PUSH_RE = /\bgit(?:\s+-c\s+(?:"[^"]*"|'[^']*'|\S+))*\s+push\b/i;
+	/\bgit(?:\s+-c\s+(?:"[^"]*"|'[^']*'|[^\s'"]+))*\s+commit\b/i;
+const GIT_PUSH_RE =
+	/\bgit(?:\s+-c\s+(?:"[^"]*"|'[^']*'|[^\s'"]+))*\s+push\b/i;
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -658,16 +658,22 @@ function syncSessions() {
 
 // ─── Entry point ─────────────────────────────────────────────────────────────
 
-const isOnce = process.argv.includes("--once");
+if (
+	!process.env.VITEST &&
+	(import.meta.main ??
+		(process.argv[1] &&
+			resolve(process.argv[1]) === fileURLToPath(import.meta.url)))
+) {
+	const isOnce = process.argv.includes("--once");
+	console.log(
+		"[sync-sessions] Starting — scanning Copilot CLI + VS Code sessions…",
+	);
+	syncSessions();
 
-console.log(
-	"[sync-sessions] Starting — scanning Copilot CLI + VS Code sessions…",
-);
-syncSessions();
-
-if (isOnce) {
-	console.log("[sync-sessions] Done.");
-} else {
-	setInterval(syncSessions, POLL_INTERVAL_MS);
-	console.log(`[sync-sessions] Watching every ${POLL_INTERVAL_MS / 1000}s`);
+	if (isOnce) {
+		console.log("[sync-sessions] Done.");
+	} else {
+		setInterval(syncSessions, POLL_INTERVAL_MS);
+		console.log(`[sync-sessions] Watching every ${POLL_INTERVAL_MS / 1000}s`);
+	}
 }

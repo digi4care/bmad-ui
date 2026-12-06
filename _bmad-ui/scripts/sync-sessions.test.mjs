@@ -12,12 +12,59 @@
  * - skip-completed guard (outcome + agent_active_minutes required)
  */
 
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, resolve } from "node:path";
+import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import process from "node:process";
 import { describe, expect, it } from "vitest";
-import { parseCLISessionContent } from "./sync-sessions.mjs";
 
 const PROJECT_CWD = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+const entryArg = process.argv[1];
+const syncSessionsPath = fileURLToPath(
+	new URL("./sync-sessions.mjs", import.meta.url),
+);
+if (entryArg && resolve(entryArg) === syncSessionsPath) {
+	process.argv[1] = fileURLToPath(import.meta.url);
+}
+const { parseCLISessionContent } = await import("./sync-sessions.mjs");
+process.argv[1] = entryArg;
+
+function runSyncSessions(args, asImport = false) {
+	const tempDir = mkdtempSync(resolve(tmpdir(), "sync-sessions-test-"));
+	const scriptPath = fileURLToPath(new URL("./sync-sessions.mjs", import.meta.url));
+	const commandArgs = asImport
+		? ["--input-type=module", "-e", `import(${JSON.stringify(scriptPath)})`]
+		: [scriptPath, ...args];
+	try {
+		return execFileSync(process.execPath, commandArgs, {
+			encoding: "utf8",
+			env: {
+				VITEST: "",
+				BMAD_UI_SESSIONS_FILE: resolve(tempDir, "sessions.json"),
+				COPILOT_SESSION_STATE_DIR: resolve(tempDir, "copilot"),
+				VSCODE_WORKSPACE_STORAGE_DIR: resolve(tempDir, "vscode"),
+				XDG_CONFIG_HOME: tempDir,
+			},
+		});
+	} finally {
+		rmSync(tempDir, { recursive: true, force: true });
+	}
+}
+
+describe("sync-sessions entry point", () => {
+	it("runs one sync when invoked directly with --once", () => {
+		const output = runSyncSessions(["--once"]);
+
+		expect(output).toContain("[sync-sessions] Starting");
+		expect(output).toContain("[sync-sessions] Done.");
+	});
+
+	it("does not start the daemon when imported", () => {
+		expect(runSyncSessions([], true)).toBe("");
+	});
+});
 
 function makeSession(events) {
 	return events.map((e) => JSON.stringify(e)).join("\n");
@@ -136,6 +183,61 @@ describe("parseCLISessionContent — git_commits and git_pushes", () => {
 		expect(result.git_pushes).toBe(1);
 		expect(result.outcome).toBe("pushed");
 	});
+
+	it("recognizes commits and pushes after repeated quoted -c values", () => {
+		const content = makeSession([
+			baseStart(),
+			{
+				type: "tool.execution_start",
+				data: {
+					toolName: "bash",
+					arguments: {
+						command:
+							`git -c "user.name=Agent Name" -c 'user.email=agent@example.com' commit -m 'feat'`,
+					},
+				},
+			},
+			{
+				type: "tool.execution_start",
+				data: {
+					toolName: "shell",
+					arguments: {
+						command:
+							`git -c "core.sshCommand=ssh -i ~/.ssh/key" -c push.default=current push origin main`,
+					},
+				},
+			},
+			{
+				type: "assistant.turn_end",
+				timestamp: "2026-04-01T10:02:00.000Z",
+			},
+		]);
+
+		const result = parseCLISessionContent("test-sid", content, NON_COMMITTING);
+		expect(result.git_commits).toBe(1);
+		expect(result.git_pushes).toBe(1);
+		expect(result.outcome).toBe("pushed");
+	});
+
+	it("handles adversarial unterminated quoted -c values without false git counts", () => {
+		const command = `git ${'-c "x" '.repeat(24)}-c "`;
+		const content = makeSession([
+			baseStart(),
+			{
+				type: "tool.execution_start",
+				data: { toolName: "bash", arguments: { command } },
+			},
+			{ type: "assistant.turn_end", timestamp: "2026-04-01T10:02:00.000Z" },
+		]);
+
+		const startedAt = performance.now();
+		const result = parseCLISessionContent("test-sid", content, NON_COMMITTING);
+		expect(performance.now() - startedAt).toBeLessThan(100);
+		expect(result.git_commits).toBe(0);
+		expect(result.git_pushes).toBe(0);
+		expect(result.outcome).toBe("no-output");
+	});
+
 
 	it("does not treat generic git -c commands as commits", () => {
 		const content = makeSession([
