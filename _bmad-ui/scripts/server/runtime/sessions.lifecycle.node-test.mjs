@@ -8,7 +8,13 @@ import path from "node:path"
 import { after, describe, it } from "node:test"
 import { fileURLToPath } from "node:url"
 import { resolveUserDirectories } from "../platform-paths.ts"
-import { stopRuntimeProcessTrees, stopWindowsProcessTree } from "./sessions.ts"
+import {
+  assertChildLaunchAdmissionOpen,
+  createChildLaunchGate,
+  isChildLaunchRequest,
+  stopRuntimeProcessTrees,
+  stopWindowsProcessTree,
+} from "./sessions.ts"
 
 const temporaryRoots = []
 const launcherPath = path.resolve(
@@ -209,6 +215,39 @@ describe("launcher and process-tree lifecycle", () => {
         } catch {}
       }
     }
+  })
+  it("closes child-launch admission without waiting for stalled admitted requests", async () => {
+    const gate = createChildLaunchGate()
+    assertChildLaunchAdmissionOpen()
+    const admitted = gate.admit()
+    assert.equal(admitted, true)
+    const childLaunchRoutes = [
+      "/api/orchestrator/run",
+      "/api/session/id/start",
+      "/api/session/id/input",
+      "/api/harnesses/id/check",
+      "/api/workflow/run-skill",
+    ]
+    for (const pathname of childLaunchRoutes) {
+      assert.equal(isChildLaunchRequest(pathname, "POST"), true, `${pathname} is gated`)
+    }
+    assert.equal(isChildLaunchRequest("/api/session/id/input", undefined), false)
+
+    let resumeStalledRequest
+    const children = []
+    const stalledRequest = new Promise((resolve) => {
+      resumeStalledRequest = resolve
+    }).then(() => {
+      gate.assertOpen()
+      children.push("late child")
+    })
+    assert.equal(gate.close(), undefined, "closing admission must not await admitted handlers")
+    const childrenAtSnapshot = [...children]
+    assert.equal(gate.admit(), false, "shutdown closes admission synchronously")
+    assert.doesNotThrow(assertChildLaunchAdmissionOpen, "factory gates must be isolated")
+    resumeStalledRequest()
+    await assert.rejects(stalledRequest, /admission is closed/)
+    assert.deepEqual(children, childrenAtSnapshot, "a stalled request cannot spawn after the snapshot")
   })
 
   it("waits for the Windows tree-aware force stop before signaling the root", async () => {

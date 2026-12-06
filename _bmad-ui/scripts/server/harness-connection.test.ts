@@ -1,7 +1,8 @@
-import { mkdir, mkdtemp, rm, symlink } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, rm, symlink } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
+import { serviceChildLaunchGate } from "./runtime/sessions.ts"
 import { checkHarnessConnection, resolveHarnessWorkingDirectory } from "./harness-connection.ts"
 import type { HarnessRuntimeConfig } from "./harness-registry.ts"
 
@@ -82,6 +83,42 @@ describe("ACP harness connection check", () => {
     expect(result).toMatchObject({ ok: false, code })
     if (!result.ok) expect(result.message).not.toContain("ordinary output")
   })
+  it("stops descendants of a timed-out connection check", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "bmad-ui-harness-child-"))
+    temporaryRoots.push(root)
+    const pidFile = path.join(root, "descendant.pid")
+    const descendant = `
+      process.on("SIGTERM", () => {})
+      setInterval(() => {}, 1_000)
+    `
+    const parent = `
+      import { spawn } from "node:child_process"
+      import { writeFileSync } from "node:fs"
+      const child = spawn(process.execPath, ["-e", ${JSON.stringify(descendant)}], { stdio: "ignore" })
+      writeFileSync(${JSON.stringify(pidFile)}, String(child.pid))
+      setInterval(() => {}, 1_000)
+    `
+    let descendantPid: number | undefined
+    try {
+      const result = await checkHarnessConnection(
+        harness(process.execPath, ["--input-type=module", "-e", parent]),
+        process.cwd(),
+        250
+      )
+      descendantPid = Number(await readFile(pidFile, "utf8"))
+      expect(result).toMatchObject({ ok: false, code: "timeout" })
+      expect(() => process.kill(descendantPid!, 0)).toThrow()
+    } finally {
+      if (descendantPid) {
+        try {
+          process.kill(descendantPid, "SIGKILL")
+        } catch {
+          // The tree cleanup may already have stopped it.
+        }
+      }
+    }
+  })
+
 
   it("rejects working directories that resolve outside the project", async () => {
     const root = await mkdtemp(path.join(tmpdir(), "bmad-ui-harness-cwd-"))
@@ -96,5 +133,12 @@ describe("ACP harness connection check", () => {
     )
 
     await expect(resolveHarnessWorkingDirectory(project, "linked-outside")).rejects.toThrow()
+  })
+  it("does not spawn a harness after child-launch admission closes", async () => {
+    serviceChildLaunchGate.close()
+
+    await expect(
+      checkHarnessConnection(harness(process.execPath, ["-e", "process.exit(0)"]), process.cwd())
+    ).rejects.toThrow("Child process launch admission is closed")
   })
 })

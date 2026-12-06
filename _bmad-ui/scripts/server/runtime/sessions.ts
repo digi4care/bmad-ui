@@ -8,7 +8,45 @@ import { updateSprintStoryStatus } from "../epics/index.ts"
 import { getProjectPaths } from "../paths.ts"
 import { persistRuntimeState, type RuntimeSession, type RuntimeState } from "./state.ts"
 
-const execFileAsync = promisify(execFile)
+const execFilePromisified = promisify(execFile)
+const execFileAsync = (file: string, args: readonly string[], options: { cwd: string }) => {
+  assertChildLaunchAdmissionOpen()
+  return execFilePromisified(file, args, options)
+}
+
+export function createChildLaunchGate() {
+  let admissionOpen = true
+  return {
+    admit(): boolean {
+      return admissionOpen
+    },
+    close(): void {
+      admissionOpen = false
+    },
+    assertOpen(): void {
+      if (!admissionOpen) {
+        throw new Error("Child process launch admission is closed")
+      }
+    },
+  }
+}
+
+export const serviceChildLaunchGate = createChildLaunchGate()
+
+export function assertChildLaunchAdmissionOpen(): void {
+  serviceChildLaunchGate.assertOpen()
+}
+export function isChildLaunchRequest(pathname: string, method: string | undefined): boolean {
+  return (
+    method === "POST" &&
+    (/^\/api\/orchestrator\/run$/.test(pathname) ||
+      /^\/api\/session\/[^/]+\/start$/.test(pathname) ||
+      /^\/api\/session\/[^/]+\/input$/.test(pathname) ||
+      /^\/api\/harnesses\/[^/]+\/check$/.test(pathname) ||
+      /^\/api\/workflow\/run-skill$/.test(pathname))
+  )
+}
+
 
 export let buildMode = false
 
@@ -325,6 +363,7 @@ export async function startRuntimeSession(
     await updateSprintStoryStatus(session.storyId, "in-progress")
   }
 
+  assertChildLaunchAdmissionOpen()
   const stageProcess = spawn(session.command, {
     cwd: projectRoot,
     detached: process.platform !== "win32",
