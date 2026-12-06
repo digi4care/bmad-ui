@@ -2,6 +2,8 @@ dist
 node_modules
 .git-worktrees
 **/agents/logs
+# Generated local session analytics; preserve per-developer runtime history.
+/_bmad-ui/agents/agent-sessions.json
 runtime-state.json
 
 # dotenvx — commit encrypted .env, never commit decryption keys
