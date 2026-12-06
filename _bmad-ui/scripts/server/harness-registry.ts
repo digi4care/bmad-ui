@@ -214,10 +214,50 @@ export class HarnessRegistry {
       const harnesses = await this.load()
       const index = harnesses.findIndex((entry) => entry.id === id)
       if (index < 0) return false
-      const [removed] = harnesses.splice(index, 1)
-      await this.save(harnesses)
-      await this.clearSecrets(id, removed.secrets)
+      const removed = harnesses[index]
+      const secretValues = new Map<string, string>()
+      for (const [name, storage] of Object.entries(removed.secrets)) {
+        const value = await this.secretStore.get(id, name, storage)
+        if (value !== null) secretValues.set(name, value)
+      }
+
+      harnesses.splice(index, 1)
+
+      try {
+        await this.save(harnesses)
+      } catch (error) {
+        harnesses.splice(index, 0, removed)
+        throw error
+      }
+
+      try {
+        await this.clearSecrets(id, removed.secrets)
+      } catch (error) {
+        const rollbackErrors: unknown[] = []
+        for (const [name, value] of secretValues) {
+          try {
+            await this.restoreSecret(id, name, value, removed.secrets[name])
+          } catch (rollbackError) {
+            rollbackErrors.push(rollbackError)
+          }
+        }
+        harnesses.splice(index, 0, removed)
+        try {
+          await this.save(harnesses)
+        } catch (rollbackError) {
+          rollbackErrors.push(rollbackError)
+        }
+        if (rollbackErrors.length > 0) {
+          throw new AggregateError(
+            [error, ...rollbackErrors],
+            "Harness removal failed and rollback was incomplete",
+            { cause: error }
+          )
+        }
+        throw error
+      }
       return true
+
     })
   }
 

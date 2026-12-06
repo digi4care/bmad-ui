@@ -189,23 +189,55 @@ describe("harness registry", () => {
     await expect(registry.remove(created.id)).resolves.toBe(true)
     await expect(registry.list()).resolves.toEqual([])
   })
-  it("persists harness removal before deleting its secrets", async () => {
+  it("preserves harness credentials when removal cannot be persisted", async () => {
+    const registry = new HarnessRegistry({
+      configDir: await createConfigDirectory(),
+      secretStore: createSecretStore(),
+    })
+    const created = await registry.create({
+      label: "Local ACP",
+      command: "agent",
+      args: [],
+      cwd: null,
+      enabled: true,
+      env: { API_TOKEN: "keep-this-secret" },
+    })
+    Object.defineProperty(registry, "save", {
+      value: async () => {
+        throw new Error("settings write failed")
+      },
+    })
+
+    await expect(registry.remove(created.id)).rejects.toThrow("settings write failed")
+    await expect(registry.list()).resolves.toMatchObject([{ id: created.id }])
+    await expect(registry.getRuntimeConfig(created.id)).resolves.toMatchObject({
+      env: { API_TOKEN: "keep-this-secret" },
+    })
+  })
+
+  it("keeps a harness and its secret metadata when secret cleanup fails", async () => {
     const configDir = await createConfigDirectory()
-    let harnessId = ""
-    let removedFromDiskBeforeSecretCleanup = false
+    let deleteAttempts = 0
+    let failedDelete = false
+    const values = new Map<string, string>()
     const store: HarnessSecretStore = {
-      async set() {
+      async set(id, name, value) {
+        values.set(`${id}\0${name}`, value)
         return "system"
       },
-      async get() {
-        return "secret-value"
+      async get(id, name) {
+        return values.get(`${id}\0${name}`) ?? null
       },
-      async has() {
-        return true
+      async has(id, name) {
+        return values.has(`${id}\0${name}`)
       },
-      async delete() {
-        const contents = await readFile(path.join(configDir, "harnesses.json"), "utf8")
-        removedFromDiskBeforeSecretCleanup = !contents.includes(harnessId)
+      async delete(id, name) {
+        deleteAttempts += 1
+        if (deleteAttempts === 2 && !failedDelete) {
+          failedDelete = true
+          throw new Error("keyring unavailable")
+        }
+        values.delete(`${id}\0${name}`)
       },
     }
     const registry = new HarnessRegistry({ configDir, secretStore: store })
@@ -215,13 +247,69 @@ describe("harness registry", () => {
       args: [],
       cwd: null,
       enabled: true,
-      env: { API_TOKEN: "secret-value" },
+      env: { API_TOKEN: "secret-value", CLIENT_SECRET: "second-secret" },
     })
-    harnessId = created.id
-    await registry.remove(created.id)
 
-    expect(removedFromDiskBeforeSecretCleanup).toBe(true)
+    await expect(registry.remove(created.id)).rejects.toThrow("keyring unavailable")
+    await expect(registry.list()).resolves.toMatchObject([{ id: created.id }])
+    await expect(registry.getRuntimeConfig(created.id)).resolves.toMatchObject({
+      env: { API_TOKEN: "secret-value", CLIENT_SECRET: "second-secret" },
+    })
+
+    await expect(registry.remove(created.id)).resolves.toBe(true)
     await expect(registry.list()).resolves.toEqual([])
+    expect(deleteAttempts).toBe(4)
+  })
+  it("persists harness rollback and reports cleanup and restore failures", async () => {
+    const configDir = await createConfigDirectory()
+    const values = new Map<string, string>()
+    const restoreAttempts: string[] = []
+    let deleteAttempts = 0
+    const cleanupError = new Error("later secret cleanup failed")
+    const restoreError = new Error("keyring restore failed")
+    const store: HarnessSecretStore = {
+      async set(id, name, value) {
+        values.set(`${id}\0${name}`, value)
+        return "system"
+      },
+      async get(id, name) {
+        return values.get(`${id}\0${name}`) ?? null
+      },
+      async has(id, name) {
+        return values.has(`${id}\0${name}`)
+      },
+      async delete(id, name) {
+        deleteAttempts += 1
+        if (deleteAttempts === 2) throw cleanupError
+        values.delete(`${id}\0${name}`)
+      },
+      async restore(id, name, value) {
+        restoreAttempts.push(name)
+        if (name === "API_TOKEN") throw restoreError
+        values.set(`${id}\0${name}`, value)
+      },
+    }
+    const registry = new HarnessRegistry({ configDir, secretStore: store })
+    const created = await registry.create({
+      label: "Local ACP",
+      command: "agent",
+      args: [],
+      cwd: null,
+      enabled: true,
+      env: { API_TOKEN: "first-secret", CLIENT_SECRET: "second-secret" },
+    })
+
+    const removal = registry.remove(created.id)
+    await expect(removal).rejects.toMatchObject({
+      errors: [cleanupError, restoreError],
+      cause: cleanupError,
+    })
+    expect(restoreAttempts).toEqual(["API_TOKEN", "CLIENT_SECRET"])
+    await expect(registry.list()).resolves.toMatchObject([{ id: created.id }])
+    const persistedConfig = JSON.parse(
+      await readFile(path.join(configDir, "harnesses.json"), "utf8")
+    )
+    expect(persistedConfig.harnesses).toMatchObject([{ id: created.id }])
   })
   it("preserves existing secrets when updating a harness cannot be persisted", async () => {
     const registry = new HarnessRegistry({
