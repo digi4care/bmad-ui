@@ -136,6 +136,26 @@ describe("harness registry", () => {
     const restartedStore = new OsKeyringSecretStore(unavailableKeyring)
     await expect(restartedStore.get("harness-1", "API_TOKEN", "session")).resolves.toBeNull()
   })
+  it("reports system secrets as configured only when the keyring credential exists", async () => {
+    let credential: string | null = null
+    const store = new OsKeyringSecretStore(async () => ({
+      async setPassword(value) {
+        credential = value
+      },
+      async getPassword() {
+        return credential
+      },
+      async deletePassword() {
+        credential = null
+        return true
+      },
+    }))
+
+    await expect(store.has("harness-1", "API_TOKEN", "system")).resolves.toBe(false)
+    await store.set("harness-1", "API_TOKEN", "secret-value")
+    await expect(store.has("harness-1", "API_TOKEN", "system")).resolves.toBe(true)
+    expect(credential).toBe("secret-value")
+  })
 
   it("preserves blank secrets, removes cleared secrets, and deletes the harness", async () => {
     const registry = new HarnessRegistry({
@@ -168,6 +188,230 @@ describe("harness registry", () => {
     await expect(registry.getRuntimeConfig(created.id)).resolves.toMatchObject({ env: {} })
     await expect(registry.remove(created.id)).resolves.toBe(true)
     await expect(registry.list()).resolves.toEqual([])
+  })
+  it("persists harness removal before deleting its secrets", async () => {
+    const configDir = await createConfigDirectory()
+    let harnessId = ""
+    let removedFromDiskBeforeSecretCleanup = false
+    const store: HarnessSecretStore = {
+      async set() {
+        return "system"
+      },
+      async get() {
+        return "secret-value"
+      },
+      async has() {
+        return true
+      },
+      async delete() {
+        const contents = await readFile(path.join(configDir, "harnesses.json"), "utf8")
+        removedFromDiskBeforeSecretCleanup = !contents.includes(harnessId)
+      },
+    }
+    const registry = new HarnessRegistry({ configDir, secretStore: store })
+    const created = await registry.create({
+      label: "Local ACP",
+      command: "agent",
+      args: [],
+      cwd: null,
+      enabled: true,
+      env: { API_TOKEN: "secret-value" },
+    })
+    harnessId = created.id
+    await registry.remove(created.id)
+
+    expect(removedFromDiskBeforeSecretCleanup).toBe(true)
+    await expect(registry.list()).resolves.toEqual([])
+  })
+  it("preserves existing secrets when updating a harness cannot be persisted", async () => {
+    const registry = new HarnessRegistry({
+      configDir: await createConfigDirectory(),
+      secretStore: createSecretStore(),
+    })
+    const created = await registry.create({
+      label: "Local ACP",
+      command: "agent",
+      args: [],
+      cwd: null,
+      enabled: true,
+      env: { API_TOKEN: "original-secret" },
+    })
+    Object.defineProperty(registry, "save", {
+      value: async () => {
+        throw new Error("settings write failed")
+      },
+    })
+
+    await expect(
+      registry.update(created.id, {
+        label: "Updated ACP",
+        command: "agent",
+        args: [],
+        cwd: null,
+        enabled: true,
+        env: { API_TOKEN: "replacement-secret" },
+      })
+    ).rejects.toThrow("settings write failed")
+
+    await expect(registry.getRuntimeConfig(created.id)).resolves.toMatchObject({
+      env: { API_TOKEN: "original-secret" },
+    })
+  })
+  it("allows replacing a system secret when the old keyring value is unavailable", async () => {
+    let updated = false
+    const values = new Map<string, string>()
+    const keyFor = (id: string, name: string, storage: string) => `${id}\0${name}\0${storage}`
+    const store: HarnessSecretStore = {
+      async set(id, name, value) {
+        const storage = updated ? "session" : "system"
+        values.set(keyFor(id, name, storage), value)
+        return storage
+      },
+      async get(id, name, storage) {
+        if (storage === "system") throw new HarnessSecretUnavailableError()
+        return values.get(keyFor(id, name, storage)) ?? null
+      },
+      async has(id, name, storage) {
+        return values.has(keyFor(id, name, storage))
+      },
+      async delete(id, name, storage) {
+        if (storage === "system") throw new HarnessSecretUnavailableError()
+        values.delete(keyFor(id, name, storage))
+      },
+    }
+    const registry = new HarnessRegistry({
+      configDir: await createConfigDirectory(),
+      secretStore: store,
+    })
+    const created = await registry.create({
+      label: "Local ACP",
+      command: "agent",
+      args: [],
+      cwd: null,
+      enabled: true,
+      env: { API_TOKEN: "old-secret" },
+    })
+    updated = true
+
+    const result = await registry.update(created.id, {
+      label: "Updated ACP",
+      command: "agent",
+      args: [],
+      cwd: null,
+      enabled: true,
+      env: { API_TOKEN: "replacement-secret" },
+    })
+
+    expect(result.env).toEqual([{ name: "API_TOKEN", configured: true, storage: "session" }])
+    await expect(registry.getRuntimeConfig(created.id)).resolves.toMatchObject({
+      env: { API_TOKEN: "replacement-secret" },
+    })
+  })
+  it("restores a session secret in session storage after an update save failure", async () => {
+    let keyringAvailable = false
+    let systemSecret: string | null = null
+    const secretStore = new OsKeyringSecretStore(async () => {
+      if (!keyringAvailable) throw new Error("keyring unavailable")
+      return {
+        async setPassword(value) {
+          systemSecret = value
+        },
+        async getPassword() {
+          return systemSecret
+        },
+        async deletePassword() {
+          systemSecret = null
+          return true
+        },
+      }
+    })
+    const registry = new HarnessRegistry({
+      configDir: await createConfigDirectory(),
+      secretStore,
+    })
+    const created = await registry.create({
+      label: "Local ACP",
+      command: "agent",
+      args: [],
+      cwd: null,
+      enabled: true,
+      env: { API_TOKEN: "original-session-secret" },
+    })
+    keyringAvailable = true
+    Object.defineProperty(registry, "save", {
+      value: async () => {
+        throw new Error("settings write failed")
+      },
+    })
+
+    await expect(
+      registry.update(created.id, {
+        label: "Updated ACP",
+        command: "agent",
+        args: [],
+        cwd: null,
+        enabled: true,
+        env: { API_TOKEN: "replacement-secret" },
+      })
+    ).rejects.toThrow("settings write failed")
+
+    await expect(registry.getRuntimeConfig(created.id)).resolves.toMatchObject({
+      env: { API_TOKEN: "original-session-secret" },
+    })
+    expect(systemSecret).toBeNull()
+  })
+  it("removes a session replacement when an unavailable system secret cannot be persisted", async () => {
+    let updated = false
+    const values = new Map<string, string>()
+    const keyFor = (id: string, name: string, storage: string) => `${id}\0${name}\0${storage}`
+    const store: HarnessSecretStore = {
+      async set(id, name, value) {
+        const storage = updated ? "session" : "system"
+        values.set(keyFor(id, name, storage), value)
+        return storage
+      },
+      async get(_id, _name, storage) {
+        if (storage === "system") throw new HarnessSecretUnavailableError()
+        return null
+      },
+      async has(id, name, storage) {
+        return values.has(keyFor(id, name, storage))
+      },
+      async delete(id, name, storage) {
+        values.delete(keyFor(id, name, storage))
+      },
+    }
+    const registry = new HarnessRegistry({
+      configDir: await createConfigDirectory(),
+      secretStore: store,
+    })
+    const created = await registry.create({
+      label: "Local ACP",
+      command: "agent",
+      args: [],
+      cwd: null,
+      enabled: true,
+      env: { API_TOKEN: "old-secret" },
+    })
+    updated = true
+    Object.defineProperty(registry, "save", {
+      value: async () => {
+        throw new Error("settings write failed")
+      },
+    })
+
+    await expect(
+      registry.update(created.id, {
+        label: "Updated ACP",
+        command: "agent",
+        args: [],
+        cwd: null,
+        enabled: true,
+        env: { API_TOKEN: "replacement-secret" },
+      })
+    ).rejects.toThrow("settings write failed")
+
+    expect(await store.has(created.id, "API_TOKEN", "session")).toBe(false)
   })
 
   it("toggles enabled state without changing command or saved secrets", async () => {

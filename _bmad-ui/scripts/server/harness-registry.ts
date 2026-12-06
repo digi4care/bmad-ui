@@ -75,6 +75,12 @@ export interface HarnessSecretStore {
   get(harnessId: string, name: string, storage: SecretStorageMode): Promise<string | null>
   has(harnessId: string, name: string, storage: SecretStorageMode): Promise<boolean>
   delete(harnessId: string, name: string, storage: SecretStorageMode): Promise<void>
+  restore?(
+    harnessId: string,
+    name: string,
+    value: string,
+    storage: SecretStorageMode
+  ): Promise<void>
 }
 
 export interface HarnessRegistryOptions {
@@ -136,6 +142,23 @@ export class HarnessRegistry {
 
       const parsed = parseHarnessInput(input)
       const previous = harnesses[index]
+      const previousValues: Record<string, { storage: SecretStorageMode; value: string | null }> =
+        {}
+      for (const [name, value] of Object.entries(parsed.env)) {
+        const storage = previous.secrets[name]
+        if (value === null || !storage) continue
+        try {
+          previousValues[name] = {
+            storage,
+            value: await this.secretStore.get(id, name, storage),
+          }
+        } catch (error) {
+          if (storage !== "system" || !(error instanceof HarnessSecretUnavailableError)) {
+            throw error
+          }
+          previousValues[name] = { storage, value: null }
+        }
+      }
       const secrets = await this.writeSecrets(id, parsed.env, previous.secrets)
       const updated = {
         ...previous,
@@ -148,8 +171,29 @@ export class HarnessRegistry {
       }
 
       harnesses[index] = updated
-      await this.save(harnesses)
-      await this.deleteRemovedSecrets(id, previous.secrets, secrets)
+      try {
+        await this.save(harnesses)
+      } catch (error) {
+        for (const [name, value] of Object.entries(parsed.env)) {
+          if (value === null) continue
+          const previousValue = previousValues[name]
+          if (previousValue && previousValue.value !== null) {
+            if (secrets[name] !== previousValue.storage) {
+              await this.secretStore.delete(id, name, secrets[name])
+            }
+            await this.restoreSecret(id, name, previousValue.value, previousValue.storage)
+          } else {
+            await this.secretStore.delete(id, name, secrets[name])
+          }
+        }
+        throw error
+      }
+      const unavailableSystemSecrets = new Set(
+        Object.entries(previousValues)
+          .filter(([name, value]) => previous.secrets[name] === "system" && value.value === null)
+          .map(([name]) => name)
+      )
+      await this.deleteRemovedSecrets(id, previous.secrets, secrets, unavailableSystemSecrets)
       return this.toSummary(updated)
     })
   }
@@ -171,8 +215,8 @@ export class HarnessRegistry {
       const index = harnesses.findIndex((entry) => entry.id === id)
       if (index < 0) return false
       const [removed] = harnesses.splice(index, 1)
-      await this.clearSecrets(id, removed.secrets)
       await this.save(harnesses)
+      await this.clearSecrets(id, removed.secrets)
       return true
     })
   }
@@ -240,10 +284,28 @@ export class HarnessRegistry {
   private async deleteRemovedSecrets(
     id: string,
     previous: Record<string, SecretStorageMode>,
-    next: Record<string, SecretStorageMode>
+    next: Record<string, SecretStorageMode>,
+    unavailableSystemSecrets: ReadonlySet<string> = new Set()
   ): Promise<void> {
     for (const [name, storage] of Object.entries(previous)) {
-      if (next[name] !== storage) await this.secretStore.delete(id, name, storage)
+      if (next[name] !== storage && !unavailableSystemSecrets.has(name)) {
+        await this.secretStore.delete(id, name, storage)
+      }
+    }
+  }
+  private async restoreSecret(
+    id: string,
+    name: string,
+    value: string,
+    storage: SecretStorageMode
+  ): Promise<void> {
+    if (this.secretStore.restore) {
+      await this.secretStore.restore(id, name, value, storage)
+      return
+    }
+    const restoredStorage = await this.secretStore.set(id, name, value)
+    if (restoredStorage !== storage) {
+      throw new Error("Unable to restore the previous secret storage mode")
     }
   }
 
@@ -314,7 +376,27 @@ type NativeKeyringEntryFactory = (harnessId: string, name: string) => Promise<Na
 export class OsKeyringSecretStore implements HarnessSecretStore {
   private readonly sessionSecrets = new Map<string, string>()
 
-  constructor(private readonly createEntry: NativeKeyringEntryFactory = createNativeKeyringEntry) {}
+  private readonly createEntry: NativeKeyringEntryFactory
+
+  async restore(
+    harnessId: string,
+    name: string,
+    value: string,
+    storage: SecretStorageMode
+  ): Promise<void> {
+    const key = this.memoryKey(harnessId, name)
+    if (storage === "session") {
+      this.sessionSecrets.set(key, value)
+      return
+    }
+    const entry = await this.createEntry(harnessId, name)
+    await entry.setPassword(value)
+    this.sessionSecrets.delete(key)
+  }
+
+  constructor(createEntry: NativeKeyringEntryFactory = createNativeKeyringEntry) {
+    this.createEntry = createEntry
+  }
 
   async set(harnessId: string, name: string, value: string): Promise<SecretStorageMode> {
     const key = this.memoryKey(harnessId, name)
@@ -340,8 +422,12 @@ export class OsKeyringSecretStore implements HarnessSecretStore {
   }
 
   async has(harnessId: string, name: string, storage: SecretStorageMode): Promise<boolean> {
-    if (storage === "system") return true
-    return this.sessionSecrets.has(this.memoryKey(harnessId, name))
+    if (storage === "session") return this.sessionSecrets.has(this.memoryKey(harnessId, name))
+    try {
+      return (await (await this.createEntry(harnessId, name)).getPassword()) !== null
+    } catch {
+      return false
+    }
   }
 
   async delete(harnessId: string, name: string, storage: SecretStorageMode): Promise<void> {
