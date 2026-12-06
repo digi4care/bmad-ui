@@ -2,7 +2,7 @@ allowBuilds:
   '@biomejs/biome': true
   esbuild: true
 # Supply-chain policy: only install package versions published at least
-# 4320 minutes (3 days) ago. NCU stays the only dependency update path.
+# Manual dependency updates use NCU; Dependabot opens automated update PRs.
 minimumReleaseAge: 4320
 # Exact versions already merged in main before this 3-day policy was added.
 # Future releases remain subject to the 4320-minute maturity window.

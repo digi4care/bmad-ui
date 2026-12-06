@@ -70,7 +70,7 @@ CI enforces the same checks. Code style conventions:
 
 ## Updating Dependencies
 
-[`npm-check-updates`](https://github.com/raineorshine/npm-check-updates) (NCU) is the only supported route for updating npm/pnpm dependencies in this repository. Do not bump dependency versions by hand-editing `package.json` or with other update tools. The commands below use `pnpm dlx`, so no global NCU installation is needed.
+Use [`npm-check-updates`](https://github.com/raineorshine/npm-check-updates) (NCU) for manual npm/pnpm dependency updates in this repository. Dependabot is separately configured to open automated weekly update PRs; review those through normal CI. Do not hand-edit `package.json` versions or use other manual update tools. The commands below use `pnpm dlx`, so no global NCU installation is needed.
 
 From `_bmad-ui`:
 
