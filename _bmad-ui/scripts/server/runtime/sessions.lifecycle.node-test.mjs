@@ -298,10 +298,11 @@ describe("launcher and process-tree lifecycle", () => {
       },
       stdio: ["ignore", "pipe", "pipe"],
     })
+    const childClosed = once(child, "close")
 
     try {
       await once(child.stdout, "data")
-      await once(child, "close")
+      await childClosed
       assert.notEqual(child.exitCode, null, "tracked root must have exited")
       let output = ""
       let errorOutput = ""
