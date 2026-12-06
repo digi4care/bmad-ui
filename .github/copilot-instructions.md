@@ -89,8 +89,8 @@ For any BMAD workflow execution (create-story, dev-story, code-review, sprint pl
 
 1. If the workflow modified files, the agent must create a commit before ending the task.
 2. The commit must include only files related to the workflow outcome (no unrelated files).
-3. The agent must push the commit to `origin` before reporting completion.
-4. If push fails, the agent must report the exact failure and keep the task in a non-complete state.
+3. Publishing follows the human contribution policy in `.github/CONTRIBUTING.md`: push the branch to the contributor's fork, or directly to this repository only when the contributor has write access; then open a pull request against `main`.
+4. If pushing to the allowed remote fails, the agent must report the exact failure and keep the task in a non-complete state.
 5. If there are no file changes, the agent must explicitly report "no changes to commit".
 
 Required end-of-work checks:
@@ -99,7 +99,7 @@ Required end-of-work checks:
 - `git status --short`
 - `git add -A` (or targeted add for scoped files)
 - `git commit -m "<clear scoped message>"`
-- `git push origin <current-branch>`
+- `git push <fork-remote> <current-branch>` (push to the fork, or to this repository only with write access — `origin` is fine when it points at the fork)
 
 This policy is global and applies even when individual skill files do not explicitly mention git commit/push steps.
 

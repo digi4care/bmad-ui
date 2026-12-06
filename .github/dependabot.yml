@@ -1,0 +1,36 @@
+# Dependabot is configured for security updates only.
+# Regular dependency updates stay on the manual NCU route (see DEVELOPMENT.md).
+# `open-pull-requests-limit: 0` disables version-update PRs per ecosystem;
+# security-update PRs (driven by Dependabot alerts) are not affected by this
+# limit and remain active.
+version: 2
+updates:
+  - package-ecosystem: "npm"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 0
+
+  - package-ecosystem: "npm"
+    directory: "/_bmad-ui"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 0
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 0
+
+  - package-ecosystem: "terraform"
+    directory: "/infra/vercel/src"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 0
+
+  - package-ecosystem: "terraform"
+    directory: "/infra/github/src"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 0
