@@ -1,0 +1,15 @@
+{
+  "$schema": "./node_modules/fallow/schema.json",
+  // Fallow configuration for bmad-ui.
+  // Committed baselines snapshot the current codebase so `fallow audit --staged`
+  // (run by the advisory .githooks/pre-commit hook) reports only newly introduced
+  // findings. Regenerate after intentional changes with:
+  //   pnpm exec fallow dead-code --save-baseline fallow-baselines/dead-code.json
+  //   pnpm exec fallow health --save-baseline fallow-baselines/health.json
+  //   pnpm exec fallow dupes --save-baseline fallow-baselines/dupes.json
+  "audit": {
+    "deadCodeBaseline": "fallow-baselines/dead-code.json",
+    "healthBaseline": "fallow-baselines/health.json",
+    "dupesBaseline": "fallow-baselines/dupes.json"
+  }
+}

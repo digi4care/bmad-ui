@@ -123,6 +123,6 @@ The following workflows require credentials held only by maintainers:
 
 ## Questions?
 
-Open a [GitHub Discussion](https://github.com/digi4care/bmad-ui/discussions) or an issue with the `question` label — we're happy to help.
+Use [GitHub Discussions](https://github.com/digi4care/bmad-ui/discussions) for questions. Report bugs and feature requests using the appropriate issue form.
 
 Thanks for contributing! 🚀

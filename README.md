@@ -46,5 +46,5 @@ Maintained by Chris Engelhard — GitHub [@digi4care](https://github.com/digi4ca
 
 ## Support
 
-- [Open an issue](https://github.com/digi4care/bmad-ui/issues) for bugs, questions, and feature requests
+- [Open an issue](https://github.com/digi4care/bmad-ui/issues) for bugs and feature requests; ask questions in [GitHub Discussions](https://github.com/digi4care/bmad-ui/discussions)
 - See [Troubleshooting](docs/troubleshooting.md) for a matrix of common failures with symptoms, causes, and resolution steps
