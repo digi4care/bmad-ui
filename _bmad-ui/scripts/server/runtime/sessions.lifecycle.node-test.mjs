@@ -1,0 +1,364 @@
+import assert from "node:assert/strict"
+import { spawn } from "node:child_process"
+import { once } from "node:events"
+import { access, mkdir, mkdtemp, readFile, rm, rmdir, writeFile } from "node:fs/promises"
+import { createServer } from "node:http"
+import { tmpdir } from "node:os"
+import path from "node:path"
+import { after, describe, it } from "node:test"
+import { fileURLToPath } from "node:url"
+import { resolveUserDirectories } from "../platform-paths.ts"
+import {
+  assertChildLaunchAdmissionOpen,
+  createChildLaunchGate,
+  isChildLaunchRequest,
+  stopRuntimeProcessTrees,
+  stopWindowsProcessTree,
+} from "./sessions.ts"
+
+const temporaryRoots = []
+const launcherPath = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  "../../../../bin/bmad-ui.mjs"
+)
+const distDirectory = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../dist")
+const distIndexPath = path.join(distDirectory, "index.html")
+let createdDistDirectory = false
+let createdDistIndex = false
+
+async function ensureBuiltUiFixture() {
+  try {
+    await access(distIndexPath)
+    return
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error
+  }
+
+  try {
+    await mkdir(distDirectory)
+    createdDistDirectory = true
+  } catch (error) {
+    if (error.code !== "EEXIST") throw error
+  }
+  try {
+    await writeFile(distIndexPath, "<!doctype html><html><body></body></html>\n", { flag: "wx" })
+    createdDistIndex = true
+  } catch (error) {
+    if (error.code !== "EEXIST") throw error
+  }
+}
+
+async function temporaryRoot() {
+  const root = await mkdtemp(path.join(tmpdir(), "bmad-ui-lifecycle-"))
+  temporaryRoots.push(root)
+  return root
+}
+
+after(async () => {
+  await Promise.all(
+    temporaryRoots.splice(0).map((root) => rm(root, { recursive: true, force: true }))
+  )
+  if (createdDistIndex) await rm(distIndexPath, { force: true })
+  if (createdDistDirectory) {
+    try {
+      await rmdir(distDirectory)
+    } catch (error) {
+      if (error.code !== "ENOTEMPTY" && error.code !== "ENOENT") throw error
+    }
+  }
+})
+
+async function waitForInstanceRecord(filePath) {
+  const deadline = Date.now() + 5_000
+  while (Date.now() < deadline) {
+    try {
+      const record = JSON.parse(await readFile(filePath, "utf8"))
+      if (Number.isInteger(record.pid)) return record
+    } catch {}
+    await new Promise((resolve) => setTimeout(resolve, 25))
+  }
+  throw new Error("Launcher did not write a running instance record")
+}
+
+describe("launcher and process-tree lifecycle", () => {
+  it("removes the instance record when the service exits before readiness", {
+    timeout: 10_000,
+  }, async () => {
+    const root = await temporaryRoot()
+    const env = {
+      ...process.env,
+      HOME: root,
+      XDG_DATA_HOME: path.join(root, "data"),
+      XDG_CONFIG_HOME: path.join(root, "config"),
+      APPDATA: root,
+      LOCALAPPDATA: root,
+    }
+    const { dataDir } = resolveUserDirectories({ homeDirectory: root, env })
+    const blocker = createServer((_request, response) => {
+      response.writeHead(404)
+      response.end()
+    })
+    await new Promise((resolve) => blocker.listen(0, "127.0.0.1", resolve))
+    const port = blocker.address().port
+
+    try {
+      let failure
+      try {
+        await new Promise((resolve, reject) => {
+          const child = spawn(process.execPath, [launcherPath, "start", "--port", String(port)], {
+            env,
+            stdio: ["ignore", "pipe", "pipe"],
+          })
+          let stderr = ""
+          child.stderr.setEncoding("utf8")
+          child.stderr.on("data", (chunk) => {
+            stderr += chunk
+          })
+          child.once("error", reject)
+          child.once("close", (code) => {
+            if (code === 0) resolve()
+            else {
+              const error = new Error(`launcher exited with code ${code}`)
+              error.stderr = stderr
+              reject(error)
+            }
+          })
+        })
+      } catch (error) {
+        failure = error
+      }
+
+      assert.match(failure?.stderr ?? "", /exited before becoming ready/)
+      await assert.rejects(readFile(path.join(dataDir, "instance.json"), "utf8"), {
+        code: "ENOENT",
+      })
+    } finally {
+      await new Promise((resolve, reject) =>
+        blocker.close((error) => (error ? reject(error) : resolve()))
+      )
+    }
+  })
+
+  it("removes the instance record when readiness times out", { timeout: 35_000 }, async () => {
+    await ensureBuiltUiFixture()
+    const root = await temporaryRoot()
+    const env = {
+      ...process.env,
+      HOME: root,
+      XDG_DATA_HOME: path.join(root, "data"),
+      XDG_CONFIG_HOME: path.join(root, "config"),
+      APPDATA: root,
+      LOCALAPPDATA: root,
+    }
+    const { dataDir } = resolveUserDirectories({ homeDirectory: root, env })
+    const portProbe = createServer()
+    await new Promise((resolve) => portProbe.listen(0, "127.0.0.1", resolve))
+    const port = portProbe.address().port
+    await new Promise((resolve, reject) =>
+      portProbe.close((error) => (error ? reject(error) : resolve()))
+    )
+    const preloadPath = path.join(root, "disable-launcher-readiness.mjs")
+    await writeFile(
+      preloadPath,
+      `if (process.argv[1]?.endsWith("bmad-ui.mjs")) globalThis.fetch = async () => ({ ok: false })\n`
+    )
+    env.NODE_OPTIONS = [env.NODE_OPTIONS, `--import=${preloadPath}`].filter(Boolean).join(" ")
+    const instancePath = path.join(dataDir, "instance.json")
+    let record
+    let child
+
+    try {
+      child = spawn(process.execPath, [launcherPath, "start", "--port", String(port)], {
+        env,
+        stdio: ["ignore", "pipe", "pipe"],
+      })
+      let stderr = ""
+      child.stderr.setEncoding("utf8")
+      child.stderr.on("data", (chunk) => {
+        stderr += chunk
+      })
+      const launcherExit = new Promise((resolve, reject) => {
+        child.once("error", reject)
+        child.once("close", (code) => resolve({ code, stderr: () => stderr }))
+      })
+      record = await waitForInstanceRecord(instancePath)
+      const result = await launcherExit
+      assert.notEqual(result.code, 0)
+      assert.match(result.stderr(), /did not become ready within 15000 ms/)
+      const serviceResponse = await fetch(`http://127.0.0.1:${port}/__bmad/control/status`, {
+        headers: { "X-Bmad-UI-Control": record.controlSecret },
+        signal: AbortSignal.timeout(250),
+      }).catch(() => null)
+      assert.equal(serviceResponse, null, "readiness timeout must terminate the detached service")
+      if (process.platform !== "win32") {
+        assert.throws(() => process.kill(-record.pid, 0), { code: "ESRCH" })
+      }
+      await assert.rejects(readFile(instancePath, "utf8"), { code: "ENOENT" })
+    } finally {
+      if (record) {
+        await fetch(`http://127.0.0.1:${port}/__bmad/control/shutdown`, {
+          method: "POST",
+          headers: { "X-Bmad-UI-Control": record.controlSecret },
+        }).catch(() => undefined)
+        const deadline = Date.now() + 5_000
+        while (Date.now() < deadline) {
+          const response = await fetch(`http://127.0.0.1:${port}/__bmad/control/status`, {
+            headers: { "X-Bmad-UI-Control": record.controlSecret },
+            signal: AbortSignal.timeout(250),
+          }).catch(() => null)
+          if (!response) break
+          await new Promise((resolve) => setTimeout(resolve, 50))
+        }
+      } else if (child?.pid) {
+        try {
+          process.kill(child.pid, "SIGTERM")
+        } catch {}
+      }
+    }
+  })
+  it("closes child-launch admission without waiting for stalled admitted requests", async () => {
+    const gate = createChildLaunchGate()
+    assertChildLaunchAdmissionOpen()
+    const admitted = gate.admit()
+    assert.equal(admitted, true)
+    const childLaunchRoutes = [
+      "/api/orchestrator/run",
+      "/api/session/id/start",
+      "/api/session/id/input",
+      "/api/harnesses/id/check",
+      "/api/workflow/run-skill",
+    ]
+    for (const pathname of childLaunchRoutes) {
+      assert.equal(isChildLaunchRequest(pathname, "POST"), true, `${pathname} is gated`)
+    }
+    assert.equal(isChildLaunchRequest("/api/session/id/input", undefined), false)
+
+    let resumeStalledRequest
+    const children = []
+    const stalledRequest = new Promise((resolve) => {
+      resumeStalledRequest = resolve
+    }).then(() => {
+      gate.assertOpen()
+      children.push("late child")
+    })
+    assert.equal(gate.close(), undefined, "closing admission must not await admitted handlers")
+    const childrenAtSnapshot = [...children]
+    assert.equal(gate.admit(), false, "shutdown closes admission synchronously")
+    assert.doesNotThrow(assertChildLaunchAdmissionOpen, "factory gates must be isolated")
+    resumeStalledRequest()
+    await assert.rejects(stalledRequest, /admission is closed/)
+    assert.deepEqual(children, childrenAtSnapshot, "a stalled request cannot spawn after the snapshot")
+  })
+
+  it("waits for the Windows tree-aware force stop before signaling the root", async () => {
+    const events = []
+    const child = { pid: 123, kill: () => events.push("root-kill") }
+
+    await stopWindowsProcessTree(
+      child,
+      5_000,
+      2_000,
+      async (milliseconds) => events.push(`grace-${milliseconds}`),
+      async (pid) => events.push(`tree-${pid}`)
+    )
+
+    assert.deepEqual(events, ["grace-5000", "tree-123"])
+  })
+
+  it("keeps an exited tracked root in the service shutdown snapshot", {
+    skip: process.platform === "win32",
+  }, async () => {
+    await ensureBuiltUiFixture()
+    const root = await temporaryRoot()
+    const child = spawn("sleep 30 >/dev/null 2>&1 & echo READY; exit", {
+      shell: true,
+      detached: true,
+      stdio: ["ignore", "pipe", "ignore"],
+    })
+    const childReady = once(child.stdout, "data")
+    const childClosed = once(child, "close")
+    const processGroupId = child.pid
+    assert.ok(processGroupId, "spawned shell must have a process id")
+    const portProbe = createServer()
+    await new Promise((resolve) => portProbe.listen(0, "127.0.0.1", resolve))
+    const port = portProbe.address().port
+    await new Promise((resolve, reject) =>
+      portProbe.close((error) => (error ? reject(error) : resolve()))
+    )
+    const serviceUrl = new URL("../service.ts", import.meta.url).href
+    await writeFile(
+      path.join(root, "instance.json"),
+      JSON.stringify({ version: 1, pid: null, port, controlSecret: "x".repeat(32) })
+    )
+    const script = `const { snapshotShutdownChildren } = await import(${JSON.stringify(serviceUrl)}); const root = { pid: Number(process.env.TRACKED_PID), exitCode: 0, signalCode: null }; console.log("SNAPSHOT:" + snapshotShutdownChildren([root], null, []).includes(root)); process.exit(0)`
+    const serviceProbe = spawn(process.execPath, ["--input-type=module", "-e", script], {
+      env: {
+        ...process.env,
+        BMAD_UI_PORT: String(port),
+        BMAD_UI_INSTANCE_FILE: path.join(root, "instance.json"),
+        TRACKED_PID: String(processGroupId),
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+    })
+    let output = ""
+    let errorOutput = ""
+    serviceProbe.stdout.setEncoding("utf8")
+    serviceProbe.stderr.setEncoding("utf8")
+    serviceProbe.stdout.on("data", (chunk) => {
+      output += chunk
+    })
+    serviceProbe.stderr.on("data", (chunk) => {
+      errorOutput += chunk
+    })
+    const serviceProbeClosed = once(serviceProbe, "close")
+
+    try {
+      await childReady
+      await childClosed
+      assert.notEqual(child.exitCode, null, "tracked root must have exited")
+      const [serviceCode] = await serviceProbeClosed
+      assert.equal(serviceCode, 0, errorOutput)
+      assert.match(output, /SNAPSHOT:true/)
+
+      await stopRuntimeProcessTrees([child], 5_000, 2_000)
+      assert.throws(() => process.kill(-processGroupId, 0), { code: "ESRCH" })
+    } finally {
+      try {
+        process.kill(-processGroupId, "SIGKILL")
+      } catch {
+        // The helper already stopped the group.
+      }
+    }
+  })
+
+
+  it("terminates shell descendants within the graceful-stop deadline", {
+    skip: process.platform === "win32",
+  }, async () => {
+    const child = spawn("sleep 30 & echo READY; wait", {
+      shell: true,
+      detached: true,
+      stdio: ["ignore", "pipe", "ignore"],
+    })
+    const processGroupId = child.pid
+    assert.ok(processGroupId, "spawned shell must have a process id")
+
+    try {
+      await once(child.stdout, "data")
+      const startedAt = Date.now()
+      await stopRuntimeProcessTrees([child], 5_000, 2_000)
+
+      assert.ok(
+        Date.now() - startedAt < 5_000,
+        "graceful process-tree stop should finish within its deadline"
+      )
+      assert.throws(() => process.kill(-processGroupId, 0), { code: "ESRCH" })
+    } finally {
+      try {
+        process.kill(-processGroupId, "SIGKILL")
+      } catch {
+        // The helper already stopped the group.
+      }
+    }
+  })
+})

@@ -36,7 +36,7 @@ All commands run from `_bmad-ui`:
 | `pnpm run check` | Full quality gate: lint + types + tests + build |
 | `pnpm run check:lint` | Biome linting and formatting checks |
 | `pnpm run check:types` | TypeScript type check |
-| `pnpm run check:tests` | Vitest unit tests |
+| `pnpm run check:tests` | Vitest + Node session-lifecycle tests |
 | `pnpm run check:e2e` | Playwright end-to-end tests |
 
 Before the first end-to-end test run, install the Playwright browser binaries:
@@ -65,12 +65,12 @@ CI enforces the same checks. Code style conventions:
 
 ## Testing
 
-- Unit tests run with Vitest via `pnpm run check:tests` (passes when no test files exist).
+- `pnpm run check:tests` runs Vitest (`--passWithNoTests`) and the Node session-lifecycle test.
 - End-to-end tests run with Playwright via `pnpm run check:e2e`. After installing dependencies, install Chromium with `pnpm exec playwright install chromium` before running this command.
 
 ## Updating Dependencies
 
-[`npm-check-updates`](https://github.com/raineorshine/npm-check-updates) (NCU) is the only supported route for updating npm/pnpm dependencies in this repository. Do not bump dependency versions by hand-editing `package.json` or with other update tools. The commands below use `pnpm dlx`, so no global NCU installation is needed.
+Use [`npm-check-updates`](https://github.com/raineorshine/npm-check-updates) (NCU) for manual npm/pnpm dependency updates in this repository. Dependabot is separately configured to open automated weekly update PRs; review those through normal CI. Do not hand-edit `package.json` versions or use other manual update tools. The commands below use `pnpm dlx`, so no global NCU installation is needed.
 
 From `_bmad-ui`:
 
@@ -89,6 +89,41 @@ pnpm run check
 ```
 
 > **Configured:** pnpm enforces a minimum release age of 4320 minutes (3 days) via `minimumReleaseAge: 4320` in `_bmad-ui/pnpm-workspace.yaml`, so dependency versions younger than 3 days are not installed. The `--cooldown 3d` flag on NCU applies the same freshness floor when previewing and applying updates.
+
+## Local Pre-commit Hook
+
+The repository includes a versioned Git hook at `.githooks/pre-commit`. Enable it once per clone:
+
+```bash
+git config core.hooksPath .githooks
+```
+
+Then install the app dependencies so the pinned Fallow CLI is available locally:
+
+```bash
+cd _bmad-ui
+pnpm install
+```
+
+On each commit, the hook runs `pnpm exec fallow audit --staged` from `_bmad-ui`, so it reviews only staged changes. The audit is advisory: it reports findings but always exits successfully, so it never blocks a commit.
+
+Fallow reads the baseline file paths from `_bmad-ui/.fallowrc.jsonc`; the current-code baselines are committed in `_bmad-ui/fallow-baselines/`. To inspect existing findings against those baselines, run from `_bmad-ui`:
+
+```bash
+pnpm exec fallow dead-code --baseline fallow-baselines/dead-code.json
+pnpm exec fallow health --baseline fallow-baselines/health.json
+pnpm exec fallow dupes --baseline fallow-baselines/dupes.json
+```
+
+After intentionally changing the accepted baseline state, rebuild the committed baselines from `_bmad-ui` with:
+
+```bash
+pnpm exec fallow dead-code --save-baseline fallow-baselines/dead-code.json
+pnpm exec fallow health --save-baseline fallow-baselines/health.json
+pnpm exec fallow dupes --save-baseline fallow-baselines/dupes.json
+```
+
+Review the regenerated JSON files before committing them.
 
 ## VS Code Setup (Recommended)
 

@@ -1,8 +1,12 @@
 name: bmad-ui-deploy
 
 on:
-  push:
-    branches: [main]
+  # Automatic deploy on push is temporarily disabled: the required Actions
+  # secrets (VERCEL_TOKEN, VERCEL_ORG_ID, TERRAFORM_STATE_ENCRYPT_KEY) are not
+  # configured, so every push to main failed. Re-enable the push trigger once
+  # the secrets exist.
+  # push:
+  #   branches: [main]
   workflow_dispatch:
     inputs:
       environment:

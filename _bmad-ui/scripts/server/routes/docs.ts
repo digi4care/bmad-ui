@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs"
 import type { IncomingMessage, ServerResponse } from "node:http"
 import path from "node:path"
-import { projectRoot } from "../paths.ts"
+import { getProjectPaths } from "../paths.ts"
 
 export type DocListEntry = {
   id: string
@@ -16,8 +16,6 @@ export type DocTreeNode = {
   doc?: DocListEntry
   children?: DocTreeNode[]
 }
-
-const DOCS_DIR = path.join(projectRoot, "docs")
 
 // Allowlisted Markdown guides at the project root, listed alongside docs/.
 const ROOT_DOC_FILES = ["README.md", "DEVELOPMENT.md", "DEPLOYMENT.md"]
@@ -99,9 +97,8 @@ function buildTreeFromDocs(docs: DocListEntry[]): DocTreeNode[] {
 }
 
 export function buildDocsListPayload(): { docs: DocListEntry[]; tree: DocTreeNode[] } {
+  const projectRoot = getProjectPaths().projectRoot
   const docs: DocListEntry[] = []
-
-  // Allowlisted Markdown guides at project root
   for (const file of ROOT_DOC_FILES) {
     const fullPath = path.join(projectRoot, file)
     if (!existsSync(fullPath)) continue
@@ -111,7 +108,7 @@ export function buildDocsListPayload(): { docs: DocListEntry[]; tree: DocTreeNod
   }
 
   // All .md files in docs/ (recursive)
-  docs.push(...scanDocsRecursive(DOCS_DIR, "/docs"))
+  docs.push(...scanDocsRecursive(path.join(projectRoot, "docs"), "/docs"))
 
   const tree = buildTreeFromDocs(docs)
   return { docs, tree }
@@ -124,7 +121,7 @@ export function buildDocDetailPayload(
   const doc = docs.find((d) => d.id === docId)
   if (!doc) return null
 
-  const fullPath = path.join(projectRoot, doc.path)
+  const fullPath = path.join(getProjectPaths().projectRoot, doc.path)
   if (!existsSync(fullPath)) return null
 
   const content = readFileSync(fullPath, "utf8")

@@ -1,12 +1,22 @@
 import path from "node:path"
+import { getProjectDataDirectory, getProjectRoot } from "./project-context.ts"
 
-const __serverDirname = import.meta.dirname
+export function getProjectPaths() {
+  const projectRoot = getProjectRoot()
+  const artifactsRoot = path.join(projectRoot, "_bmad-output")
+  const projectDataDirectory = getProjectDataDirectory()
+  return {
+    projectRoot,
+    artifactsRoot,
+    projectDataDirectory,
+    agentsDir: path.join(projectDataDirectory, "agents"),
+    sprintStatusFile: path.join(artifactsRoot, "implementation-artifacts", "sprint-status.yaml"),
+  }
+}
 
-export const projectRoot = path.resolve(__serverDirname, "..", "..", "..")
-export const artifactsRoot = path.join(projectRoot, "_bmad-output")
-export const agentsDir = path.join(projectRoot, "_bmad-ui", "agents")
-export const sprintStatusFile = path.join(
-  artifactsRoot,
-  "implementation-artifacts",
-  "sprint-status.yaml",
-)
+// Keep package-root exports for consumers that need static build-time paths.
+const packagePaths = getProjectPaths()
+export const projectRoot = packagePaths.projectRoot
+export const artifactsRoot = packagePaths.artifactsRoot
+export const agentsDir = packagePaths.agentsDir
+export const sprintStatusFile = packagePaths.sprintStatusFile
