@@ -9,6 +9,7 @@ import { resolveProjectIdentity, resolveUserDirectories } from "./platform-paths
 import { setActiveProjectRoot } from "./project-context.ts"
 import { createProjectRegistry } from "./project-registry.ts"
 import { handleApiRequest } from "./routes/index.ts"
+import { acpSessionManager } from "./acp-session-manager.ts"
 import {
   serviceChildLaunchGate,
   isChildLaunchRequest,
@@ -99,7 +100,11 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse) {
 
   if (requestUrl.pathname === CONTROL_STATUS_PATH && req.method === "GET") {
     if (!isControlRequest(req)) return sendJson(res, 404, { error: "not found" })
-    return sendJson(res, 200, { pid: process.pid, version: 1 })
+    return sendJson(res, 200, {
+      pid: process.pid,
+      version: 1,
+      activeAcpSessions: acpSessionManager.processChildren().length,
+    })
   }
 
   if (requestUrl.pathname === CONTROL_SHUTDOWN_PATH && req.method === "POST") {
@@ -204,6 +209,9 @@ async function shutdown() {
   if (serverClosing) return
   serverClosing = true
   serviceChildLaunchGate.close()
+  // Cancel in-flight ACP prompts, emit stopping events, drain output, and
+  // stop ACP child processes with bounded graceful/force phases (no orphans).
+  await acpSessionManager.shutdown()
   const liveChildren = snapshotShutdownChildren(
     runningSessionProcesses.values(),
     runningProcess,

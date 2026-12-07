@@ -36,7 +36,7 @@ export default defineConfig(({ mode }) => ({
     {
       name: "sync-sessions",
       configureServer(server) {
-        if (mode === "test") return
+        if (mode === "test" || process.env.PLAYWRIGHT_GLOBAL_APP === "1") return
         const scriptPath = path.resolve(__viteConfigDir, "scripts", "sync-sessions.mjs")
         let child: ChildProcess | null = null
 

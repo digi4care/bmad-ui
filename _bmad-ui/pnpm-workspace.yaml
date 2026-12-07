@@ -1,5 +1,8 @@
 allowBuilds:
   '@biomejs/biome': true
+  'cpu-features@0.0.10': false
+  'protobufjs@7.6.6': false
+  'ssh2@1.17.0': false
   esbuild: true
 # Supply-chain policy: only install package versions published at least
 # Manual dependency updates use NCU; Dependabot opens automated update PRs.

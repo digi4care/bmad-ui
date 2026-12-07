@@ -2,9 +2,19 @@ import { createRoute, Link, useNavigate, useParams } from "@tanstack/react-route
 import { type FormEvent, useCallback, useEffect, useRef, useState } from "react"
 import { StatusBadge } from "../app"
 import { apiFetch } from "../lib/api"
+import {
+  buildAcpChatItems,
+  consumeAcpComposerFocus,
+  fetchAcpSession,
+  isAcpPromptInFlight,
+  readAcpError,
+  type AcpChatItem,
+  type AcpSessionEvent,
+  type AcpSessionState,
+} from "../lib/acp"
 import { apiUrl, IS_LOCAL_MODE } from "../lib/mode"
 import type { SessionDetailResponse } from "../types"
-import { rootRoute } from "./__root"
+import { rootRoute, useProjectsQuery } from "./__root"
 
 const SECONDS_PER_MINUTE = 60
 const SECONDS_PER_HOUR = 3600
@@ -357,7 +367,7 @@ function LogEntryView(props: { entry: LogEntry }) {
   return <div className="log-entry log-entry-text">{entry.summary}</div>
 }
 
-function SessionDetailPage() {
+function LegacySessionDetailPage() {
   const { sessionId } = useParams({ from: "/session/$sessionId" })
   const navigate = useNavigate()
   const [data, setData] = useState<SessionDetailResponse | null>(null)
@@ -754,8 +764,333 @@ function SessionDetailPage() {
   )
 }
 
+function AcpChatItemView(props: { item: AcpChatItem }) {
+  const { item } = props
+  if (item.kind === "user") {
+    return <div className="acp-bubble acp-bubble-user">{item.text}</div>
+  }
+  if (item.kind === "assistant") {
+    return (
+      <div className={`acp-bubble ${item.thought ? "acp-bubble-thought" : "acp-bubble-assistant"}`}>
+        {item.text}
+      </div>
+    )
+  }
+  if (item.kind === "tool") {
+    return (
+      <div className="acp-tool-row">
+        <span aria-hidden="true" className="acp-tool-icon">
+          ⚙
+        </span>
+        {item.text}
+      </div>
+    )
+  }
+  return (
+    <p className={`acp-status acp-status-${item.tone ?? "info"}`} role={item.tone === "error" ? "alert" : undefined}>
+      {item.text}
+    </p>
+  )
+}
+
+function AcpChatView(props: { initial: AcpSessionState }) {
+  const { initial } = props
+  const navigate = useNavigate()
+  const [session, setSession] = useState(initial)
+  const [events, setEvents] = useState<AcpSessionEvent[]>([])
+  const [chatInput, setChatInput] = useState("")
+  const [sending, setSending] = useState(false)
+  const [cancelPending, setCancelPending] = useState(false)
+  const [sendError, setSendError] = useState<string | null>(null)
+  const [reconnecting, setReconnecting] = useState(false)
+  const lastSeqRef = useRef(-1)
+  const chatEndRef = useRef<HTMLDivElement | null>(null)
+  const composerRef = useRef<HTMLTextAreaElement | null>(null)
+
+  const items = buildAcpChatItems(events)
+  const promptInFlight = isAcpPromptInFlight(events)
+  const terminal = session.status === "closed" || session.status === "failed"
+
+  const projectsQuery = useProjectsQuery()
+  const activeProject = projectsQuery.data?.activeProject ?? null
+  const ownerProject = projectsQuery.data?.recentProjects.find(
+    (project) => project.path === session.projectRoot || project.id === session.projectRoot
+  )
+  const ownerName = ownerProject?.name ?? null
+  const ownerMismatch = Boolean(
+    activeProject && ownerProject && activeProject.path !== ownerProject.path
+  )
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: scroll on new content
+  useEffect(() => {
+    chatEndRef.current?.scrollIntoView({ behavior: "smooth" })
+  }, [items.length, session.status])
+
+  useEffect(() => {
+    if (consumeAcpComposerFocus()) {
+      composerRef.current?.focus()
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!IS_LOCAL_MODE || typeof EventSource === "undefined") return undefined
+    let disposed = false
+    let lastSeq = lastSeqRef.current
+    const source = new EventSource(
+      apiUrl(`/api/acp/sessions/${encodeURIComponent(session.id)}/events`)
+    )
+    source.onopen = () => {
+      if (disposed) return
+      setReconnecting(false)
+      // Resync the snapshot on (re)connect so owner/status survive reconnects.
+      void fetchAcpSession(session.id)
+        .then((fresh) => {
+          if (!disposed && fresh) setSession(fresh)
+        })
+        .catch(() => undefined)
+    }
+    source.onmessage = (message) => {
+      let event: AcpSessionEvent
+      try {
+        event = JSON.parse(message.data) as AcpSessionEvent
+      } catch {
+        return
+      }
+      if (typeof event.seq !== "number" || event.seq <= lastSeq) return
+      lastSeq = event.seq
+      lastSeqRef.current = event.seq
+      setEvents((previous) => [...previous, event])
+      if (event.type === "session_status") {
+        const status = event.status
+        if (status === "active" || status === "stopping") {
+          setSession((previous) => ({ ...previous, status: status as AcpSessionState["status"] }))
+        }
+      } else if (event.type === "session_error") {
+        const messageText = typeof event.message === "string" ? event.message : null
+        setSession((previous) => (messageText ? { ...previous, lastError: messageText } : previous))
+      } else if (event.type === "session_closed") {
+        setSession((previous) => ({
+          ...previous,
+          status: event.code === 0 ? "closed" : "failed",
+          endedAt: previous.endedAt ?? new Date().toISOString(),
+        }))
+      }
+    }
+    source.onerror = () => {
+      if (!disposed) setReconnecting(true)
+    }
+    return () => {
+      disposed = true
+      source.close()
+    }
+  }, [session.id])
+
+  const handleBack = useCallback(() => {
+    if (window.history.length > 1) {
+      window.history.back()
+    } else {
+      navigate({ to: "/sessions" })
+    }
+  }, [navigate])
+
+  const handleSend = useCallback(
+    async (event: FormEvent<HTMLFormElement>) => {
+      event.preventDefault()
+      if (sending || reconnecting) return
+      const message = chatInput.trim()
+      if (!message) return
+
+      setSending(true)
+      setSendError(null)
+      try {
+        const response = await apiFetch(
+          `/api/acp/sessions/${encodeURIComponent(session.id)}/prompt`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ message }),
+          }
+        )
+        if (!response.ok) {
+          throw new Error(await readAcpError(response))
+        }
+        // The draft is only cleared once the server accepted the prompt.
+        setChatInput("")
+      } catch (promptError) {
+        setSendError(promptError instanceof Error ? promptError.message : String(promptError))
+      } finally {
+        setSending(false)
+      }
+    },
+    [chatInput, sending, reconnecting, session.id]
+  )
+
+  const handleCancel = useCallback(async () => {
+    if (cancelPending) return
+    setCancelPending(true)
+    setSendError(null)
+    try {
+      const response = await apiFetch(`/api/acp/sessions/${encodeURIComponent(session.id)}/cancel`, {
+        method: "POST",
+      })
+      if (!response.ok) {
+        throw new Error(await readAcpError(response))
+      }
+    } catch (cancelError) {
+      setSendError(cancelError instanceof Error ? cancelError.message : String(cancelError))
+    } finally {
+      setCancelPending(false)
+    }
+  }, [cancelPending, session.id])
+
+  return (
+    <main className="chat-layout">
+      <header className="chat-topbar">
+        <div className="chat-topbar-left">
+          <button type="button" className="chat-back-link" onClick={handleBack}>
+            ← Back
+          </button>
+          <span className="chat-topbar-skill">{session.harnessLabel}</span>
+          <span className="chat-topbar-story" title={session.projectRoot}>
+            {ownerName ?? session.projectRoot}
+          </span>
+          <StatusBadge status={session.status} />
+          <span className="chat-topbar-meta">{formatDate(session.createdAt)}</span>
+          <span className="chat-topbar-session-id" title="Session ID">
+            {session.id}
+          </span>
+        </div>
+        <div className="chat-topbar-right">
+          {reconnecting && !terminal ? (
+            <span className="acp-reconnecting" role="status">
+              Reconnecting…
+            </span>
+          ) : null}
+        </div>
+      </header>
+
+      <div className="chat-messages-area">
+        {items.length === 0 && !promptInFlight ? (
+          <div className="chat-empty-state">
+            <p>No messages yet. Send a prompt to start the conversation.</p>
+          </div>
+        ) : null}
+        {items.map((item) => (
+          <AcpChatItemView item={item} key={item.id} />
+        ))}
+        {promptInFlight ? (
+          <div className="chat-typing-indicator" aria-label="Assistant is responding">
+            <span />
+            <span />
+            <span />
+          </div>
+        ) : null}
+        <div ref={chatEndRef} />
+      </div>
+
+      <footer className="chat-input-footer">
+        {ownerMismatch && ownerName ? (
+          <p className="acp-status acp-status-info acp-owner-note">
+            Prompts still run in the owning project: <strong>{ownerName}</strong>
+          </p>
+        ) : null}
+        {sendError ? (
+          <p className="chat-error" role="alert">
+            {sendError}
+          </p>
+        ) : null}
+        {session.lastError && terminal ? (
+          <p className="chat-error" role="alert">
+            {session.lastError}
+          </p>
+        ) : null}
+        {session.status === "stopping" ? (
+          <p className="acp-status acp-status-stopping" role="status">
+            Service is stopping — draining output and ending this session.
+          </p>
+        ) : null}
+        {terminal ? (
+          <p className="acp-status acp-status-info">
+            This ACP session has ended. Start a new chat to continue.
+          </p>
+        ) : (
+          <form className="chat-input-form" onSubmit={(event) => void handleSend(event)}>
+            <textarea
+              disabled={sending || session.status !== "active" || reconnecting}
+              onChange={(event) => setChatInput(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && !event.shiftKey) {
+                  event.preventDefault()
+                  event.currentTarget.form?.requestSubmit()
+                }
+              }}
+              placeholder="Send a prompt… (Enter to send, Shift+Enter for newline)"
+              ref={composerRef}
+              rows={1}
+              value={chatInput}
+            />
+            {promptInFlight ? (
+              <button
+                aria-label="Cancel prompt"
+                className="chat-send-btn acp-cancel-btn"
+                disabled={cancelPending}
+                onClick={() => void handleCancel()}
+                title="Cancel prompt"
+                type="button"
+              >
+                ✕
+              </button>
+            ) : null}
+            <button
+              className="chat-send-btn"
+              disabled={
+                sending ||
+                session.status !== "active" ||
+                chatInput.trim().length === 0 ||
+                reconnecting
+              }
+              title="Send prompt"
+              type="submit"
+            >
+              {sending ? "…" : "↑"}
+            </button>
+          </form>
+        )}
+      </footer>
+    </main>
+  )
+}
+
+function SessionEntryPage() {
+  const { sessionId } = useParams({ from: "/session/$sessionId" })
+  const [acpSession, setAcpSession] = useState<AcpSessionState | null | undefined>(undefined)
+
+  useEffect(() => {
+    let mounted = true
+    setAcpSession(undefined)
+    fetchAcpSession(sessionId)
+      .then((session) => {
+        if (mounted) setAcpSession(session)
+      })
+      .catch(() => {
+        if (mounted) setAcpSession(null)
+      })
+    return () => {
+      mounted = false
+    }
+  }, [sessionId])
+
+  if (acpSession === undefined) {
+    return <main className="screen loading">Loading session detail...</main>
+  }
+  if (acpSession) {
+    return <AcpChatView initial={acpSession} />
+  }
+  return <LegacySessionDetailPage />
+}
+
 export const sessionDetailRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/session/$sessionId",
-  component: SessionDetailPage,
+  component: SessionEntryPage,
 })

@@ -1,7 +1,8 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { createRootRoute, Link, Outlet, useLocation, useNavigate } from "@tanstack/react-router"
-import { useCallback, useState } from "react"
+import { useCallback, useRef, useState } from "react"
 import { apiFetch, ensureBrowserSession } from "../lib/api"
+import { readAcpError, requestAcpComposerFocus, type AcpSessionState } from "../lib/acp"
 import { apiUrl, IS_GLOBAL_APP, IS_LOCAL_MODE, PROD_DISABLED_TITLE } from "../lib/mode"
 import type { AnalyticsResponse, SessionAnalytics } from "../types"
 
@@ -240,14 +241,23 @@ async function readApiError(response: Response): Promise<string> {
   return `Request failed (${response.status}).`
 }
 
-function NewChatFlyout(props: { open: boolean; onClose: () => void }) {
-  const { open, onClose } = props
+function NewChatFlyout(props: {
+  open: boolean
+  onClose: () => void
+  activeProject: ProjectRecord | null
+}) {
+  const { open, onClose, activeProject } = props
   const navigate = useNavigate()
+  const queryClient = useQueryClient()
   const [skill, setSkill] = useState(DEFAULT_SKILL)
   const [model, setModel] = useState(DEFAULT_MODEL)
   const [prompt, setPrompt] = useState("")
   const [sending, setSending] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [harnessId, setHarnessId] = useState("")
+  const [startingAcp, setStartingAcp] = useState(false)
+  const startingAcpRef = useRef(false)
+  const [startError, setStartError] = useState<string | null>(null)
 
   const handleSubmit = useCallback(
     async (e: React.FormEvent) => {
@@ -312,6 +322,62 @@ function NewChatFlyout(props: { open: boolean; onClose: () => void }) {
     [skill, model, prompt, navigate, onClose]
   )
 
+  const harnessesQuery = useQuery<HarnessOption[]>({
+    queryKey: ["harnesses"],
+    enabled: open && IS_LOCAL_MODE,
+    queryFn: async () => {
+      if (IS_GLOBAL_APP) await ensureBrowserSession()
+      const response = await apiFetch(apiUrl("/api/harnesses"))
+      if (!response.ok) throw new Error(await readApiError(response))
+      const payload = (await response.json()) as { harnesses?: HarnessOption[] }
+      if (!Array.isArray(payload.harnesses)) {
+        throw new Error("Harness settings response is invalid")
+      }
+      return payload.harnesses
+    },
+  })
+
+  const enabledHarnesses = (harnessesQuery.data ?? []).filter((harness) => harness.enabled)
+  const selectedHarnessId =
+    harnessId && enabledHarnesses.some((harness) => harness.id === harnessId)
+      ? harnessId
+      : (enabledHarnesses[0]?.id ?? "")
+
+  const startAcpSession = useCallback(async () => {
+    // The ref guard is synchronous: rapid re-clicks within the same task must
+    // not see a stale `startingAcp` state and issue a duplicate POST.
+    if (!selectedHarnessId || startingAcpRef.current) return
+    startingAcpRef.current = true
+    setStartingAcp(true)
+    setStartError(null)
+    try {
+      const response = await apiFetch("/api/acp/sessions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ harnessId: selectedHarnessId }),
+      })
+      if (!response.ok) {
+        throw new Error(await readAcpError(response))
+      }
+      const result = (await response.json()) as { sessionId?: string }
+      if (!result.sessionId) {
+        throw new Error("Server did not return a session ID")
+      }
+      requestAcpComposerFocus()
+      void queryClient.invalidateQueries({ queryKey: ["acp-sessions"] })
+      onClose()
+      void navigate({
+        to: "/session/$sessionId",
+        params: { sessionId: result.sessionId },
+      })
+    } catch (acpError) {
+      setStartError(acpError instanceof Error ? acpError.message : String(acpError))
+    } finally {
+      startingAcpRef.current = false
+      setStartingAcp(false)
+    }
+  }, [selectedHarnessId, queryClient, onClose, navigate])
+
   if (!open) return null
 
   return (
@@ -328,7 +394,75 @@ function NewChatFlyout(props: { open: boolean; onClose: () => void }) {
           ✕
         </button>
       </div>
+      {IS_LOCAL_MODE ? (
+        <section aria-labelledby="new-chat-acp-title" className="new-chat-acp">
+          <h2 className="new-chat-label new-chat-section-title" id="new-chat-acp-title">
+            ACP session
+          </h2>
+          {harnessesQuery.isLoading ? (
+            <p aria-live="polite" className="new-chat-acp-status">
+              Loading harnesses…
+            </p>
+          ) : null}
+          {harnessesQuery.isError ? (
+            <div className="new-chat-acp-error" role="alert">
+              <p>{harnessesQuery.error.message}</p>
+              <button
+                className="project-secondary-button"
+                onClick={() => void harnessesQuery.refetch()}
+                type="button"
+              >
+                Retry
+              </button>
+            </div>
+          ) : null}
+          {!harnessesQuery.isLoading && !harnessesQuery.isError ? (
+            enabledHarnesses.length > 0 ? (
+              <>
+                <label className="new-chat-label" htmlFor="new-chat-acp-harness">
+                  Harness
+                </label>
+                <select
+                  className="new-chat-input"
+                  disabled={startingAcp}
+                  id="new-chat-acp-harness"
+                  onChange={(event) => setHarnessId(event.target.value)}
+                  value={selectedHarnessId}
+                >
+                  {enabledHarnesses.map((harness) => (
+                    <option key={harness.id} value={harness.id}>
+                      {harness.label}
+                    </option>
+                  ))}
+                </select>
+                <p className="new-chat-acp-project" title={activeProject?.path}>
+                  Project: {activeProject?.name ?? "No project selected"}
+                </p>
+                <button
+                  className="cta new-chat-submit"
+                  disabled={startingAcp || !activeProject || !selectedHarnessId}
+                  onClick={() => void startAcpSession()}
+                  type="button"
+                >
+                  {startingAcp ? "Starting…" : "Start session"}
+                </button>
+              </>
+            ) : (
+              <p className="new-chat-acp-status">
+                No enabled harnesses.{" "}
+                {IS_GLOBAL_APP ? <Link to="/settings">Configure ACP harnesses</Link> : null}
+              </p>
+            )
+          ) : null}
+          {startError ? (
+            <p className="new-chat-acp-error" role="alert">
+              {startError}
+            </p>
+          ) : null}
+        </section>
+      ) : null}
       <form className="new-chat-form" onSubmit={(e) => void handleSubmit(e)}>
+        <p className="new-chat-label new-chat-section-title">BMAD workflow</p>
         <label className="new-chat-label" htmlFor="new-chat-skill">
           Skill
         </label>
@@ -382,11 +516,33 @@ function NewChatFlyout(props: { open: boolean; onClose: () => void }) {
   )
 }
 
-function RootLayout() {
-  const queryClient = useQueryClient()
-  const navigate = useNavigate()
-  const [showProjectSelection, setShowProjectSelection] = useState(false)
-  const projectsQuery = useQuery<ProjectState>({
+type HarnessOption = {
+  id: string
+  label: string
+  enabled: boolean
+}
+
+const ACP_SESSIONS_REFETCH_INTERVAL_MS = 3_000
+
+function useAcpSessionsQuery() {
+  return useQuery<AcpSessionState[]>({
+    queryKey: ["acp-sessions"],
+    enabled: IS_LOCAL_MODE,
+    refetchInterval: ACP_SESSIONS_REFETCH_INTERVAL_MS,
+    queryFn: async () => {
+      const response = await apiFetch(apiUrl("/api/acp/sessions"))
+      if (!response.ok) return []
+      const payload = (await response.json()) as { sessions?: unknown }
+      if (!Array.isArray(payload.sessions)) return []
+      return [...(payload.sessions as AcpSessionState[])].sort(
+        (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+      )
+    },
+  })
+}
+
+export function useProjectsQuery() {
+  return useQuery<ProjectState>({
     queryKey: ["projects"],
     enabled: IS_GLOBAL_APP,
     queryFn: async () => {
@@ -396,6 +552,13 @@ function RootLayout() {
       return (await response.json()) as ProjectState
     },
   })
+}
+
+function RootLayout() {
+  const queryClient = useQueryClient()
+  const navigate = useNavigate()
+  const [showProjectSelection, setShowProjectSelection] = useState(false)
+  const projectsQuery = useProjectsQuery()
   const submitProjectAction = useCallback(
     async (endpoint: string, payload: { path: string } | { id: string }) => {
       const response = await apiFetch(endpoint, {
@@ -452,6 +615,8 @@ function RootLayout() {
   const recentSessions = (sessionsData ?? [])
     .filter((s) => s.status === RUNNING_STATUS && s.sessionId.startsWith(WORKFLOW_SESSION_PREFIX))
     .slice(0, SESSIONS_SIDEBAR_LIMIT)
+
+  const acpSessions = useAcpSessionsQuery().data ?? []
 
   const activeProject = projectsQuery.data?.activeProject ?? null
   const showPicker =
@@ -572,6 +737,24 @@ function RootLayout() {
                 )
               })
             ) : null}
+            {IS_LOCAL_MODE && acpSessions.length > 0
+              ? acpSessions.slice(0, SESSIONS_SIDEBAR_LIMIT).map((acpSession) => {
+                  const linkPath = `/session/${acpSession.id}`
+                  return (
+                    <Link
+                      aria-current={currentPath === linkPath ? "page" : undefined}
+                      className="sidebar-sublink"
+                      key={acpSession.id}
+                      params={{ sessionId: acpSession.id }}
+                      title={acpSession.projectRoot}
+                      to="/session/$sessionId"
+                    >
+                      <span className="sidebar-session-status" data-status={acpSession.status} />
+                      {acpSession.harnessLabel}
+                    </Link>
+                  )
+                })
+              : null}
             <Link
               activeOptions={{ exact: true }}
               activeProps={{ "aria-current": "page" as const }}
@@ -626,7 +809,11 @@ function RootLayout() {
         </nav>
 
         {IS_LOCAL_MODE ? (
-          <NewChatFlyout open={chatOpen} onClose={() => setChatOpen(false)} />
+          <NewChatFlyout
+            activeProject={activeProject}
+            onClose={() => setChatOpen(false)}
+            open={chatOpen}
+          />
         ) : null}
       </aside>
 

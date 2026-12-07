@@ -6,6 +6,7 @@ import { getActiveProjectRoot } from "../project-context.ts"
 import type { ProjectRegistry } from "../project-registry.ts"
 import { BrowserSessionCapacityError, type ServiceSecurity } from "../service-security.ts"
 import { handleAnalyticsRoutes } from "./analytics.ts"
+import { handleAcpSessionRoutes } from "./acp-sessions.ts"
 import { handleDocsRoutes } from "./docs.ts"
 import { handleEpicsRoutes } from "./epics.ts"
 import {
@@ -75,6 +76,10 @@ export async function handleApiRequest(
   )
     return true
   if (projectRegistry && (await handleProjectRoutes(requestUrl, req, res, projectRegistry)))
+    return true
+  if (
+    await handleAcpSessionRoutes(requestUrl, req, res, harnessRegistry ?? defaultHarnessRegistry)
+  )
     return true
 
   if (projectRegistry && !getActiveProjectRoot()) {

@@ -43,6 +43,7 @@ export function isChildLaunchRequest(pathname: string, method: string | undefine
       /^\/api\/session\/[^/]+\/start$/.test(pathname) ||
       /^\/api\/session\/[^/]+\/input$/.test(pathname) ||
       /^\/api\/harnesses\/[^/]+\/check$/.test(pathname) ||
+      /^\/api\/acp\/sessions$/.test(pathname) ||
       /^\/api\/workflow\/run-skill$/.test(pathname))
   )
 }
@@ -83,7 +84,7 @@ export function setRunningProcessKind(k: "orchestrator" | "stage" | null): void 
 }
 
 export function isChildProcessAlive(processRef: ChildProcess): boolean {
-  if (processRef.exitCode !== null || processRef.killed) {
+  if (processRef.exitCode !== null || processRef.signalCode !== null) {
     return false
   }
 

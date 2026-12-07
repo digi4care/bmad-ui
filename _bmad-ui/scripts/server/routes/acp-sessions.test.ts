@@ -1,0 +1,437 @@
+import { once } from "node:events"
+import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises"
+import { type AddressInfo, createServer } from "node:http"
+import { tmpdir } from "node:os"
+import path from "node:path"
+import { afterEach, describe, expect, it } from "vitest"
+import { acpSessionManager } from "../acp-session-manager.ts"
+import { checkHarnessConnection } from "../harness-connection.ts"
+import { setActiveProjectRoot } from "../project-context.ts"
+import { ProjectRegistry } from "../project-registry.ts"
+import type { HarnessRuntimeConfig } from "../harness-registry.ts"
+import { fakeAcpAgentScript } from "../runtime/acp-test-agent.ts"
+import { handleApiRequest } from "./index.ts"
+import type { HarnessRegistryPort } from "./harnesses.ts"
+
+const temporaryRoots: string[] = []
+let server: ReturnType<typeof createServer> | null = null
+
+async function createFixture(mode: "stream" | "cancel" | "prompt-error") {
+  const root = await mkdtemp(path.join(tmpdir(), "bmad-ui-acp-session-"))
+  temporaryRoots.push(root)
+  const projectRoot = path.join(root, "project")
+  const otherProjectRoot = path.join(root, "other-project")
+  const capturePath = path.join(root, "agent-request.json")
+  await Promise.all([mkdir(projectRoot), mkdir(otherProjectRoot)])
+  const projectRegistry = new ProjectRegistry({ dataDir: path.join(root, "data") })
+  await projectRegistry.open(projectRoot)
+
+  const harness: HarnessRuntimeConfig = {
+    id: "9f2ac33d-5e1b-4b24-8e99-52ae06a5d170",
+    label: "Test ACP",
+    command: process.execPath,
+    args: ["--input-type=module", "-e", fakeAcpAgentScript(capturePath, mode)],
+    cwd: null,
+    enabled: true,
+    env: {},
+  }
+  const harnessRegistry: HarnessRegistryPort = {
+    list: async () => [harness],
+    create: async (input) => input,
+    update: async (_id, input) => input,
+    setEnabled: async (_id, enabled) => ({ ...harness, enabled }),
+    remove: async () => true,
+    getRuntimeConfig: async (id) => {
+      if (id !== harness.id) throw new Error("Harness not found")
+      return harness
+    },
+  }
+
+  expect(await checkHarnessConnection(harness, projectRoot, 5_000)).toMatchObject({ ok: true })
+  setActiveProjectRoot(projectRoot)
+  server = createServer((req, res) => {
+    void handleApiRequest(
+      new URL(req.url ?? "/", `http://${req.headers.host ?? "127.0.0.1"}`),
+      req,
+      res,
+      { harnessRegistry, projectRegistry }
+    )
+  })
+  server.listen(0, "127.0.0.1")
+  await once(server, "listening")
+  const address = server.address() as AddressInfo
+  return { root, projectRoot, otherProjectRoot, capturePath, harness, origin: `http://127.0.0.1:${address.port}` }
+}
+
+async function startSession(origin: string, harnessId: string) {
+  const response = await fetch(`${origin}/api/acp/sessions`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ harnessId }),
+  })
+  expect(response.status).toBe(201)
+  const payload = (await response.json()) as { sessionId: string }
+  expect(payload.sessionId).toEqual(expect.any(String))
+  return payload.sessionId
+}
+
+function createEventReader(reader: ReadableStreamDefaultReader<Uint8Array>) {
+  const decoder = new TextDecoder()
+  let buffer = ""
+  return async function nextEvent() {
+    while (true) {
+      const separator = buffer.indexOf("\n\n")
+      if (separator !== -1) {
+        const frame = buffer.slice(0, separator)
+        buffer = buffer.slice(separator + 2)
+        const data = frame
+          .split("\n")
+          .filter((line) => line.startsWith("data:"))
+          .map((line) => line.slice("data:".length).trimStart())
+          .join("\n")
+        if (data) return JSON.parse(data) as { seq: number; type: string; [key: string]: unknown }
+        continue
+      }
+      const { done, value } = await reader.read()
+      if (done) throw new Error("ACP event stream ended before the expected event arrived")
+      buffer += decoder.decode(value, { stream: true }).replaceAll("\r\n", "\n")
+    }
+  }
+}
+
+type FakeAgentCapture = {
+  cwd: string
+  pid: number
+  prompt?: string
+  promptReady?: boolean
+  cancelReceived?: boolean
+  orphanPid?: number
+}
+
+function delay(milliseconds: number): Promise<void> {
+  const { promise, resolve } = Promise.withResolvers<void>()
+  setTimeout(resolve, milliseconds)
+  return promise
+}
+
+async function nextEventWithin(nextEvent: () => Promise<{ seq: number; type: string; [key: string]: unknown }>) {
+  const { promise: timeout, reject } = Promise.withResolvers<never>()
+  // Bound a real SSE stream read so a missing event fails rather than hanging the test.
+  const timer = setTimeout(() => reject(new Error("Timed out waiting for an ACP event")), 3_000)
+  try {
+    return await Promise.race([nextEvent(), timeout])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+async function waitForCapture(
+  capturePath: string,
+  predicate: (capture: FakeAgentCapture) => boolean
+) {
+  const deadline = Date.now() + 3_000
+  // The actual fake child signals prompt readiness through its capture file.
+  while (Date.now() < deadline) {
+    try {
+      const capture = await readCapture(capturePath)
+      if (predicate(capture)) return capture
+    } catch {}
+    await delay(25)
+  }
+  throw new Error("Fake ACP child did not reach the expected prompt state")
+}
+
+function isProcessTreeAlive(pid: number): boolean {
+  try {
+    process.kill(process.platform === "win32" ? pid : -pid, 0)
+    return true
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ESRCH") return false
+    throw error
+  }
+}
+
+async function expectProcessTreeStopped(pid: number) {
+  const deadline = Date.now() + 5_000
+  // Poll the OS group so detached descendants cannot be hidden by Node's child handle.
+  while (Date.now() < deadline && isProcessTreeAlive(pid)) await delay(25)
+  expect(isProcessTreeAlive(pid), `fake ACP process tree ${pid} must be gone`).toBe(false)
+}
+
+async function stopChildAndCheckExit(pid: number) {
+  const child = acpSessionManager.processChildren().find((candidate) => candidate.pid === pid)
+  expect(child, `ACP manager must track fake child ${pid} before shutdown`).toBeDefined()
+  await acpSessionManager.shutdown()
+  await expectProcessTreeStopped(pid)
+  expect(child?.exitCode !== null || child?.signalCode !== null).toBe(true)
+}
+
+async function readCapture(capturePath: string): Promise<FakeAgentCapture> {
+  return JSON.parse(await readFile(capturePath, "utf8")) as FakeAgentCapture
+}
+
+afterEach(async () => {
+  await acpSessionManager.shutdown()
+  if (server) {
+    const activeServer = server
+    server = null
+    activeServer.closeAllConnections()
+    await new Promise<void>((resolve) => activeServer.close(() => resolve()))
+  }
+  setActiveProjectRoot(null)
+  await Promise.all(temporaryRoots.splice(0).map((root) => rm(root, { recursive: true, force: true })))
+})
+
+
+describe("ACP session API", () => {
+  it("streams typed output and preserves the owner and process across disconnect and project switch", async () => {
+    const fixture = await createFixture("stream")
+    const sessionId = await startSession(fixture.origin, fixture.harness.id)
+    const eventsResponse = await fetch(
+      `${fixture.origin}/api/acp/sessions/${encodeURIComponent(sessionId)}/events`
+    )
+    const reader = eventsResponse.body?.getReader()
+    try {
+      expect(eventsResponse.status).toBe(200)
+      expect(eventsResponse.headers.get("content-type")).toContain("text/event-stream")
+      if (!reader) throw new Error("ACP event stream did not have a response body")
+      const nextEvent = createEventReader(reader)
+      expect(await nextEventWithin(nextEvent)).toMatchObject({
+        seq: 0,
+        type: "session_status",
+        status: "active",
+      })
+
+      const promptResponse = await fetch(
+        `${fixture.origin}/api/acp/sessions/${encodeURIComponent(sessionId)}/prompt`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ message: "Say hello" }),
+        }
+      )
+      expect(promptResponse.status).toBe(202)
+      const streamed = [
+        await nextEventWithin(nextEvent),
+        await nextEventWithin(nextEvent),
+        await nextEventWithin(nextEvent),
+        await nextEventWithin(nextEvent),
+      ]
+      expect(streamed.map((event) => event.type)).toEqual([
+        "prompt_sent",
+        "agent_message_chunk",
+        "agent_message_chunk",
+        "prompt_completed",
+      ])
+      expect(streamed[0]).toMatchObject({ type: "prompt_sent", message: "Say hello" })
+      expect(streamed[1]).toMatchObject({
+        content: { type: "text", text: "Reply: " },
+      })
+      expect(streamed[2]).toMatchObject({
+        content: { type: "text", text: "Say hello" },
+      })
+      expect(streamed.map((event) => event.seq)).toEqual([1, 2, 3, 4])
+      expect(JSON.stringify(streamed)).not.toContain("FAKE_STDERR_DIAGNOSTIC")
+
+      const capture = await readCapture(fixture.capturePath)
+      expect(capture).toMatchObject({ cwd: fixture.projectRoot, prompt: "Say hello" })
+      expect(Number.isInteger(capture.pid)).toBe(true)
+      const pid = capture.pid
+
+      await reader.cancel()
+      expect(isProcessTreeAlive(pid)).toBe(true)
+      const projectSwitchResponse = await fetch(`${fixture.origin}/api/projects/open`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path: fixture.otherProjectRoot }),
+      })
+      expect(projectSwitchResponse.status).toBe(200)
+      await expect(projectSwitchResponse.json()).resolves.toMatchObject({
+        activeProject: { path: fixture.otherProjectRoot },
+      })
+      const snapshotResponse = await fetch(
+        `${fixture.origin}/api/acp/sessions/${encodeURIComponent(sessionId)}`
+      )
+      expect(snapshotResponse.status).toBe(200)
+      await expect(snapshotResponse.json()).resolves.toMatchObject({
+        session: {
+          id: sessionId,
+          projectRoot: fixture.projectRoot,
+          harnessLabel: "Test ACP",
+          status: "active",
+        },
+      })
+      expect(isProcessTreeAlive(pid)).toBe(true)
+      const sessionsResponse = await fetch(`${fixture.origin}/api/acp/sessions`)
+      await expect(sessionsResponse.json()).resolves.toMatchObject({
+        sessions: [expect.objectContaining({ id: sessionId, projectRoot: fixture.projectRoot })],
+      })
+
+      const replayResponse = await fetch(
+        `${fixture.origin}/api/acp/sessions/${encodeURIComponent(sessionId)}/events`
+      )
+      const replayReader = replayResponse.body?.getReader()
+      try {
+        if (!replayReader) throw new Error("ACP replay stream did not have a response body")
+        const nextReplay = createEventReader(replayReader)
+        const replayed = [
+          await nextEventWithin(nextReplay),
+          await nextEventWithin(nextReplay),
+          await nextEventWithin(nextReplay),
+          await nextEventWithin(nextReplay),
+          await nextEventWithin(nextReplay),
+        ]
+        expect(replayed.map((event) => event.seq)).toEqual([0, 1, 2, 3, 4])
+        expect(replayed.map((event) => event.type)).toEqual([
+          "session_status",
+          "prompt_sent",
+          "agent_message_chunk",
+          "agent_message_chunk",
+          "prompt_completed",
+        ])
+      } finally {
+        await replayReader?.cancel()
+      }
+
+      await stopChildAndCheckExit(pid)
+      // The manager's active-child snapshot must not retain an exited process.
+      expect(acpSessionManager.processChildren().some((child) => child.pid === pid)).toBe(false)
+    } finally {
+      await reader?.cancel().catch(() => undefined)
+    }
+  }, 10_000)
+  it("records the accepted user prompt before streamed assistant output", async () => {
+    const fixture = await createFixture("stream")
+    const sessionId = await startSession(fixture.origin, fixture.harness.id)
+    const eventsResponse = await fetch(
+      `${fixture.origin}/api/acp/sessions/${encodeURIComponent(sessionId)}/events`
+    )
+    const reader = eventsResponse.body?.getReader()
+    try {
+      if (!reader) throw new Error("ACP event stream did not have a response body")
+      const nextEvent = createEventReader(reader)
+      await nextEventWithin(nextEvent)
+      const promptResponse = await fetch(
+        `${fixture.origin}/api/acp/sessions/${encodeURIComponent(sessionId)}/prompt`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ message: "Show my prompt" }),
+        }
+      )
+      expect(promptResponse.status).toBe(202)
+      const events = [
+        await nextEventWithin(nextEvent),
+        await nextEventWithin(nextEvent),
+        await nextEventWithin(nextEvent),
+      ]
+      const pid = (await readCapture(fixture.capturePath)).pid
+      await stopChildAndCheckExit(pid)
+      expect(events[0]).toMatchObject({ type: "prompt_sent", message: "Show my prompt" })
+      expect(events[1].type).toBe("agent_message_chunk")
+      expect(events[2].type).toBe("agent_message_chunk")
+    } finally {
+      await reader?.cancel().catch(() => undefined)
+    }
+  }, 10_000)
+
+
+  it("delivers cancellation output before the prompt-cancelled event", async () => {
+    const fixture = await createFixture("cancel")
+    const sessionId = await startSession(fixture.origin, fixture.harness.id)
+    const eventsResponse = await fetch(
+      `${fixture.origin}/api/acp/sessions/${encodeURIComponent(sessionId)}/events`
+    )
+    const reader = eventsResponse.body?.getReader()
+    try {
+      if (!reader) throw new Error("ACP event stream did not have a response body")
+      const nextEvent = createEventReader(reader)
+      await nextEventWithin(nextEvent)
+      const promptResponse = await fetch(
+        `${fixture.origin}/api/acp/sessions/${encodeURIComponent(sessionId)}/prompt`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ message: "Hold until cancelled" }),
+        }
+      )
+      expect(promptResponse.status).toBe(202)
+      const promptSent = await nextEventWithin(nextEvent)
+      expect(promptSent).toMatchObject({ type: "prompt_sent", message: "Hold until cancelled" })
+      await waitForCapture(fixture.capturePath, (capture) => capture.promptReady === true)
+      const cancelResponse = await fetch(
+        `${fixture.origin}/api/acp/sessions/${encodeURIComponent(sessionId)}/cancel`,
+        { method: "POST" }
+      )
+      expect(cancelResponse.status).toBe(202)
+      const output = await nextEventWithin(nextEvent)
+      const cancelled = await nextEventWithin(nextEvent)
+      expect(output).toMatchObject({
+        type: "agent_message_chunk",
+        content: { type: "text", text: "Drained output" },
+      })
+      expect(cancelled).toMatchObject({ type: "prompt_cancelled" })
+      expect(cancelled.seq).toBe(output.seq + 1)
+      await expect(readCapture(fixture.capturePath)).resolves.toMatchObject({
+        cwd: fixture.projectRoot,
+        prompt: "Hold until cancelled",
+        cancelReceived: true,
+      })
+      const snapshotResponse = await fetch(
+        `${fixture.origin}/api/acp/sessions/${encodeURIComponent(sessionId)}`
+      )
+      await expect(snapshotResponse.json()).resolves.toMatchObject({
+        session: { status: "active", projectRoot: fixture.projectRoot },
+      })
+      const pid = (await readCapture(fixture.capturePath)).pid
+      expect(isProcessTreeAlive(pid)).toBe(true)
+      await stopChildAndCheckExit(pid)
+    } finally {
+      await reader?.cancel().catch(() => undefined)
+    }
+  }, 10_000)
+
+  it("separates prompt rejection from partial assistant output and stderr diagnostics", async () => {
+    const fixture = await createFixture("prompt-error")
+    const sessionId = await startSession(fixture.origin, fixture.harness.id)
+    const eventsResponse = await fetch(
+      `${fixture.origin}/api/acp/sessions/${encodeURIComponent(sessionId)}/events`
+    )
+    const reader = eventsResponse.body?.getReader()
+    try {
+      if (!reader) throw new Error("ACP event stream did not have a response body")
+      const nextEvent = createEventReader(reader)
+      await nextEventWithin(nextEvent)
+      const promptResponse = await fetch(
+        `${fixture.origin}/api/acp/sessions/${encodeURIComponent(sessionId)}/prompt`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ message: "Fail after partial output" }),
+        }
+      )
+      expect(promptResponse.status).toBe(202)
+      const promptSent = await nextEventWithin(nextEvent)
+      const partial = await nextEventWithin(nextEvent)
+      const error = await nextEventWithin(nextEvent)
+      expect(promptSent).toMatchObject({ type: "prompt_sent", message: "Fail after partial output" })
+      expect(partial).toMatchObject({
+        type: "agent_message_chunk",
+        content: { type: "text", text: "Partial before failure" },
+      })
+      expect(error).toMatchObject({ type: "session_error", message: "Internal error" })
+      expect(JSON.stringify([partial, error])).not.toContain("FAKE_STDERR_DIAGNOSTIC")
+      const snapshotResponse = await fetch(
+        `${fixture.origin}/api/acp/sessions/${encodeURIComponent(sessionId)}`
+      )
+      await expect(snapshotResponse.json()).resolves.toMatchObject({
+        session: { status: "active", projectRoot: fixture.projectRoot },
+      })
+      const pid = (await readCapture(fixture.capturePath)).pid
+      expect(isProcessTreeAlive(pid)).toBe(true)
+      await stopChildAndCheckExit(pid)
+    } finally {
+      await reader?.cancel().catch(() => undefined)
+    }
+  }, 10_000)
+})
