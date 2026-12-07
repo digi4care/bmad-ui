@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query"
 import { createRoute, Link } from "@tanstack/react-router"
 import type { WorkflowPhase } from "../app"
 import { detectWorkflowStatus, StatusBadge } from "../app"
+import { apiFetch } from "../lib/api"
 import { PageSkeleton, QueryErrorState } from "../lib/loading-states"
 import { apiUrl, IS_LOCAL_MODE, PROD_DISABLED_TITLE } from "../lib/mode"
 import type { OverviewResponse, RuntimeSession } from "../types"
@@ -251,7 +252,7 @@ function SetupPage() {
   } = useQuery<OverviewResponse>({
     queryKey: ["overview"],
     queryFn: async () => {
-      const response = await fetch(apiUrl("/api/overview"))
+      const response = await apiFetch(apiUrl("/api/overview"))
       if (!response.ok) {
         throw new Error(`overview request failed: ${response.status}`)
       }
@@ -277,7 +278,7 @@ function SetupPage() {
   const handleRunSkill = async (skill: string) => {
     if (!IS_LOCAL_MODE) return
     try {
-      const response = await fetch("/api/workflow/run-skill", {
+      const response = await apiFetch("/api/workflow/run-skill", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ skill }),

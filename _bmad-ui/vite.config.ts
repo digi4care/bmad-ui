@@ -1,19 +1,32 @@
+import { type ChildProcess, spawn } from "node:child_process"
+import path from "node:path"
+import { fileURLToPath } from "node:url"
 import tailwindcss from "@tailwindcss/vite"
 import react from "@vitejs/plugin-react"
-import { type ChildProcess, spawn } from "node:child_process"
-import { fileURLToPath } from "node:url"
-import path from "node:path"
 import { defineConfig } from "vitest/config"
 import { attachApi } from "./scripts/agent-server.ts"
 import { staticDataPlugin } from "./scripts/vite-plugin-static-data.ts"
 
 const __viteConfigDir = path.dirname(fileURLToPath(import.meta.url))
 
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
   plugins: [
     react(),
     tailwindcss(),
     staticDataPlugin(),
+    {
+      name: "bmad-global-mode-html",
+      transformIndexHtml: {
+        order: "pre",
+        handler(html) {
+          if (mode !== "global") return html
+          return html.replace(
+            /^[ \t]*<script defer src="\/u\/script\.js"[^>]*><\/script>\r?\n/m,
+            ""
+          )
+        },
+      },
+    },
     {
       name: "bmad-ui-api",
       configureServer(server) {
@@ -23,6 +36,7 @@ export default defineConfig({
     {
       name: "sync-sessions",
       configureServer(server) {
+        if (mode === "test") return
         const scriptPath = path.resolve(__viteConfigDir, "scripts", "sync-sessions.mjs")
         let child: ChildProcess | null = null
 
@@ -52,4 +66,4 @@ export default defineConfig({
   test: {
     exclude: ["**/node_modules/**", "**/dist/**", "tests/**"],
   },
-})
+}))

@@ -1,18 +1,21 @@
-import { existsSync } from "node:fs";
-import { mkdir, readdir, readFile, unlink, writeFile } from "node:fs/promises";
-import path from "node:path";
-import type { IncomingMessage, ServerResponse } from "node:http";
-import { z } from "zod";
+import { existsSync } from "node:fs"
+import { mkdir, readdir, readFile, unlink, writeFile } from "node:fs/promises"
+import type { IncomingMessage, ServerResponse } from "node:http"
+import path from "node:path"
+import { z } from "zod"
 import {
   DEFAULT_WORKFLOW_MODEL,
   getEpicIdFromStoryId,
   persistSessionAnalytics,
   readAnalyticsStore,
-  sessionToAnalyticsUpdate,
   SKILL_MODEL_OVERRIDES,
+  sessionToAnalyticsUpdate,
   upsertAnalyticsSession,
   zeroUsage,
-} from "../analytics/index.ts";
+} from "../analytics/index.ts"
+import { loadStoryDependencies } from "../epics/index.ts"
+import { getProjectPaths } from "../paths.ts"
+import { withProjectTransition } from "../project-registry.ts"
 import {
   buildAgentCommand,
   buildAutoResolveInstructions,
@@ -22,67 +25,60 @@ import {
   runningSessionProcesses,
   setActiveWorkflowSkill,
   startRuntimeSession,
-} from "../runtime/index.ts";
-import { loadStoryDependencies } from "../epics/index.ts";
-import { agentsDir, artifactsRoot } from "../paths.ts";
-import { parseJsonBody } from "./utils.ts";
+} from "../runtime/index.ts"
+import { parseJsonBody } from "./utils.ts"
 
 const WORKFLOW_STEP_DETAIL_PATH_REGEX =
-  /^\/api\/workflow-step\/(planning|solutioning)\/(prd|ux|architecture)$/;
+  /^\/api\/workflow-step\/(planning|solutioning)\/(prd|ux|architecture)$/
 
-const runtimeLogsDir = path.join(agentsDir, "logs");
-
-const workflowSkipSchema = z.object({ stepId: z.string().optional() });
+const workflowSkipSchema = z.object({ stepId: z.string().optional() })
 const workflowRunSkillSchema = z.object({
   skill: z.string().optional(),
   storyId: z.string().optional(),
   epicId: z.string().optional(),
   prompt: z.string().optional(),
   autoResolve: z.boolean().optional(),
-});
+})
 
-type WorkflowStepDetailKey =
-  | "planning/prd"
-  | "planning/ux"
-  | "solutioning/architecture";
+type WorkflowStepDetailKey = "planning/prd" | "planning/ux" | "solutioning/architecture"
 
 type WorkflowStepDetailResponse = {
-  phase: { id: string; name: string; number: number };
+  phase: { id: string; name: string; number: number }
   step: {
-    id: string;
-    name: string;
-    description: string;
-    skill: string;
-    isOptional: boolean;
-    isCompleted: boolean;
-    isSkipped: boolean;
-  };
+    id: string
+    name: string
+    description: string
+    skill: string
+    isOptional: boolean
+    isCompleted: boolean
+    isSkipped: boolean
+  }
   artifact: {
-    status: "present" | "skipped" | "missing";
-    filePath: string | null;
-    markdownContent: string | null;
-  };
+    status: "present" | "skipped" | "missing"
+    filePath: string | null
+    markdownContent: string | null
+  }
   skillSummary: {
-    overview: string;
-    questionThemes: Array<{ theme: string; questions: string[] }>;
-    sourceFiles: string[];
-  };
-};
+    overview: string
+    questionThemes: Array<{ theme: string; questions: string[] }>
+    sourceFiles: string[]
+  }
+}
 
 const WORKFLOW_STEP_DETAIL_METADATA: Record<
   WorkflowStepDetailKey,
   {
-    phase: { id: string; name: string; number: number };
+    phase: { id: string; name: string; number: number }
     step: {
-      id: string;
-      name: string;
-      description: string;
-      skill: string;
-      isOptional: boolean;
-    };
-    artifactPattern: (files: string[]) => string | null;
-    skippedPattern: (files: string[]) => boolean;
-    skillSummary: WorkflowStepDetailResponse["skillSummary"];
+      id: string
+      name: string
+      description: string
+      skill: string
+      isOptional: boolean
+    }
+    artifactPattern: (files: string[]) => string | null
+    skippedPattern: (files: string[]) => boolean
+    skillSummary: WorkflowStepDetailResponse["skillSummary"]
   }
 > = {
   "planning/prd": {
@@ -95,8 +91,7 @@ const WORKFLOW_STEP_DETAIL_METADATA: Record<
       skill: "bmad-create-prd",
       isOptional: false,
     },
-    artifactPattern: (files) =>
-      files.find((f) => f.toLowerCase() === "prd.md") ?? null,
+    artifactPattern: (files) => files.find((f) => f.toLowerCase() === "prd.md") ?? null,
     skippedPattern: (files) => files.some((f) => f === "prd.skipped"),
     skillSummary: {
       overview:
@@ -158,8 +153,7 @@ const WORKFLOW_STEP_DETAIL_METADATA: Record<
       isOptional: true,
     },
     artifactPattern: (files) =>
-      files.find((f) => f.toLowerCase().includes("ux") && f.endsWith(".md")) ??
-      null,
+      files.find((f) => f.toLowerCase().includes("ux") && f.endsWith(".md")) ?? null,
     skippedPattern: (files) => files.some((f) => f === "ux.skipped"),
     skillSummary: {
       overview:
@@ -211,10 +205,7 @@ const WORKFLOW_STEP_DETAIL_METADATA: Record<
       isOptional: false,
     },
     artifactPattern: (files) =>
-      files.find(
-        (f) =>
-          f.toLowerCase().includes("architecture") && f.endsWith(".md"),
-      ) ?? null,
+      files.find((f) => f.toLowerCase().includes("architecture") && f.endsWith(".md")) ?? null,
     skippedPattern: (files) => files.some((f) => f === "architecture.skipped"),
     skillSummary: {
       overview:
@@ -258,44 +249,45 @@ const WORKFLOW_STEP_DETAIL_METADATA: Record<
       ],
     },
   },
-};
+}
 
 export async function buildWorkflowStepDetailPayload(
   phaseId: string,
-  stepId: string,
+  stepId: string
 ): Promise<WorkflowStepDetailResponse | null> {
-  const key = `${phaseId}/${stepId}` as WorkflowStepDetailKey;
-  const meta = WORKFLOW_STEP_DETAIL_METADATA[key];
+  const { artifactsRoot } = getProjectPaths()
+  const key = `${phaseId}/${stepId}` as WorkflowStepDetailKey
+  const meta = WORKFLOW_STEP_DETAIL_METADATA[key]
   if (!meta) {
-    return null;
+    return null
   }
 
-  const planningDir = path.join(artifactsRoot, "planning-artifacts");
+  const planningDir = path.join(artifactsRoot, "planning-artifacts")
   const files = existsSync(planningDir)
     ? (await readdir(planningDir)).filter((f) => !f.startsWith("."))
-    : [];
+    : []
 
-  const isSkipped = meta.skippedPattern(files);
-  const artifactFileName = meta.artifactPattern(files);
+  const isSkipped = meta.skippedPattern(files)
+  const artifactFileName = meta.artifactPattern(files)
 
-  let markdownContent: string | null = null;
-  let artifactStatus: "present" | "skipped" | "missing" = "missing";
-  let filePath: string | null = null;
+  let markdownContent: string | null = null
+  let artifactStatus: "present" | "skipped" | "missing" = "missing"
+  let filePath: string | null = null
 
   if (isSkipped) {
-    artifactStatus = "skipped";
+    artifactStatus = "skipped"
   } else if (artifactFileName) {
-    artifactStatus = "present";
-    const fullPath = path.join(planningDir, artifactFileName);
-    filePath = path.relative(path.join(artifactsRoot, ".."), fullPath);
+    artifactStatus = "present"
+    const fullPath = path.join(planningDir, artifactFileName)
+    filePath = path.relative(path.join(artifactsRoot, ".."), fullPath)
     try {
-      markdownContent = await readFile(fullPath, "utf8");
+      markdownContent = await readFile(fullPath, "utf8")
     } catch {
-      markdownContent = null;
+      markdownContent = null
     }
   }
 
-  const isCompleted = artifactStatus === "present";
+  const isCompleted = artifactStatus === "present"
   return {
     phase: meta.phase,
     step: {
@@ -309,135 +301,127 @@ export async function buildWorkflowStepDetailPayload(
       markdownContent,
     },
     skillSummary: meta.skillSummary,
-  };
+  }
 }
 
-const MAX_CUSTOM_PROMPT_LENGTH = 10_000;
-const EXCLUSIVE_SKILLS = new Set(["bmad-dev-story", "bmad-code-review"]);
+const MAX_CUSTOM_PROMPT_LENGTH = 10_000
+const EXCLUSIVE_SKILLS = new Set(["bmad-dev-story", "bmad-code-review"])
 
 export async function handleWorkflowRoutes(
   requestUrl: URL,
   req: IncomingMessage,
-  res: ServerResponse,
+  res: ServerResponse
 ): Promise<boolean> {
+  const { artifactsRoot } = getProjectPaths()
   if (requestUrl.pathname === "/api/workflow/skip-step" && req.method === "POST") {
     try {
-      const rawBody = await parseJsonBody<unknown>(req);
-      const body = workflowSkipSchema.parse(rawBody);
-      const stepId = body.stepId?.trim();
+      const rawBody = await parseJsonBody<unknown>(req)
+      const body = workflowSkipSchema.parse(rawBody)
+      const stepId = body.stepId?.trim()
       if (!stepId || !/^[a-z0-9-]+$/.test(stepId)) {
-        res.writeHead(400, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ error: "valid stepId is required" }));
-        return true;
+        res.writeHead(400, { "Content-Type": "application/json" })
+        res.end(JSON.stringify({ error: "valid stepId is required" }))
+        return true
       }
-      const skipFilePath = path.join(
-        artifactsRoot,
-        "planning-artifacts",
-        `${stepId}.skipped`,
-      );
-      await mkdir(path.join(artifactsRoot, "planning-artifacts"), { recursive: true });
-      await writeFile(skipFilePath, "", "utf8");
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ status: "skipped", stepId }));
+      const skipFilePath = path.join(artifactsRoot, "planning-artifacts", `${stepId}.skipped`)
+      await mkdir(path.join(artifactsRoot, "planning-artifacts"), { recursive: true })
+      await writeFile(skipFilePath, "", "utf8")
+      res.writeHead(200, { "Content-Type": "application/json" })
+      res.end(JSON.stringify({ status: "skipped", stepId }))
     } catch (skipError) {
-      res.writeHead(500, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ error: String(skipError) }));
+      res.writeHead(500, { "Content-Type": "application/json" })
+      res.end(JSON.stringify({ error: String(skipError) }))
     }
-    return true;
+    return true
   }
 
   if (requestUrl.pathname === "/api/workflow/unskip-step" && req.method === "POST") {
     try {
-      const rawBody = await parseJsonBody<unknown>(req);
-      const body = workflowSkipSchema.parse(rawBody);
-      const stepId = body.stepId?.trim();
+      const rawBody = await parseJsonBody<unknown>(req)
+      const body = workflowSkipSchema.parse(rawBody)
+      const stepId = body.stepId?.trim()
       if (!stepId || !/^[a-z0-9-]+$/.test(stepId)) {
-        res.writeHead(400, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ error: "valid stepId is required" }));
-        return true;
+        res.writeHead(400, { "Content-Type": "application/json" })
+        res.end(JSON.stringify({ error: "valid stepId is required" }))
+        return true
       }
-      const skipFilePath = path.join(
-        artifactsRoot,
-        "planning-artifacts",
-        `${stepId}.skipped`,
-      );
+      const skipFilePath = path.join(artifactsRoot, "planning-artifacts", `${stepId}.skipped`)
       if (existsSync(skipFilePath)) {
-        await unlink(skipFilePath);
+        await unlink(skipFilePath)
       }
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ status: "unskipped", stepId }));
+      res.writeHead(200, { "Content-Type": "application/json" })
+      res.end(JSON.stringify({ status: "unskipped", stepId }))
     } catch (unskipError) {
-      res.writeHead(500, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ error: String(unskipError) }));
+      res.writeHead(500, { "Content-Type": "application/json" })
+      res.end(JSON.stringify({ error: String(unskipError) }))
     }
-    return true;
+    return true
   }
 
   if (requestUrl.pathname === "/api/artifacts/files" && req.method === "GET") {
-    const dir = requestUrl.searchParams.get("dir") ?? "planning";
+    const dir = requestUrl.searchParams.get("dir") ?? "planning"
     const dirPath = path.join(
       artifactsRoot,
-      dir === "implementation" ? "implementation-artifacts" : "planning-artifacts",
-    );
+      dir === "implementation" ? "implementation-artifacts" : "planning-artifacts"
+    )
     try {
       const files = existsSync(dirPath)
         ? (await readdir(dirPath)).filter((f) => !f.startsWith("."))
-        : [];
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify(files));
+        : []
+      res.writeHead(200, { "Content-Type": "application/json" })
+      res.end(JSON.stringify(files))
     } catch (filesError) {
-      res.writeHead(500, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ error: String(filesError) }));
+      res.writeHead(500, { "Content-Type": "application/json" })
+      res.end(JSON.stringify({ error: String(filesError) }))
     }
-    return true;
+    return true
   }
 
-  const workflowStepDetailMatch = WORKFLOW_STEP_DETAIL_PATH_REGEX.exec(requestUrl.pathname);
+  const workflowStepDetailMatch = WORKFLOW_STEP_DETAIL_PATH_REGEX.exec(requestUrl.pathname)
   if (workflowStepDetailMatch && req.method === "GET") {
     try {
-      const phaseId = workflowStepDetailMatch[1];
-      const stepId = workflowStepDetailMatch[2];
-      const payload = await buildWorkflowStepDetailPayload(phaseId, stepId);
+      const phaseId = workflowStepDetailMatch[1]
+      const stepId = workflowStepDetailMatch[2]
+      const payload = await buildWorkflowStepDetailPayload(phaseId, stepId)
       if (!payload) {
-        res.writeHead(404, { "Content-Type": "application/json" });
-        res.end(
-          JSON.stringify({ error: `workflow step not found: ${phaseId}/${stepId}` }),
-        );
-        return true;
+        res.writeHead(404, { "Content-Type": "application/json" })
+        res.end(JSON.stringify({ error: `workflow step not found: ${phaseId}/${stepId}` }))
+        return true
       }
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify(payload));
+      res.writeHead(200, { "Content-Type": "application/json" })
+      res.end(JSON.stringify(payload))
     } catch (stepError) {
-      res.writeHead(500, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ error: String(stepError) }));
+      res.writeHead(500, { "Content-Type": "application/json" })
+      res.end(JSON.stringify({ error: String(stepError) }))
     }
-    return true;
+    return true
   }
 
   if (requestUrl.pathname === "/api/workflow/run-skill" && req.method === "POST") {
-    try {
-      ensureRunningProcessStateIsFresh();
+    await withProjectTransition(async () => {
+      try {
+      ensureRunningProcessStateIsFresh()
+      const { agentsDir } = getProjectPaths()
+      const runtimeLogsDir = path.join(agentsDir, "logs")
 
-      const rawBody = await parseJsonBody<unknown>(req);
-      const body = workflowRunSkillSchema.parse(rawBody);
-      const skill = body.skill?.trim();
-      const storyId = body.storyId?.trim() || null;
-      const epicId = body.epicId?.trim() || null;
-      const rawPrompt = body.prompt?.trim() || null;
-      const autoResolve = body.autoResolve === true;
+      const rawBody = await parseJsonBody<unknown>(req)
+      const body = workflowRunSkillSchema.parse(rawBody)
+      const skill = body.skill?.trim()
+      const storyId = body.storyId?.trim() || null
+      const epicId = body.epicId?.trim() || null
+      const rawPrompt = body.prompt?.trim() || null
+      const autoResolve = body.autoResolve === true
 
       if (!skill) {
-        res.writeHead(400, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ error: "skill is required" }));
-        return true;
+        res.writeHead(400, { "Content-Type": "application/json" })
+        res.end(JSON.stringify({ error: "skill is required" }))
+        return true
       }
 
       if (rawPrompt && (storyId || epicId)) {
-        res.writeHead(400, { "Content-Type": "application/json" });
-        res.end(
-          JSON.stringify({ error: "prompt cannot be combined with storyId or epicId" }),
-        );
-        return true;
+        res.writeHead(400, { "Content-Type": "application/json" })
+        res.end(JSON.stringify({ error: "prompt cannot be combined with storyId or epicId" }))
+        return true
       }
 
       const customPrompt = rawPrompt
@@ -445,94 +429,83 @@ export async function handleWorkflowRoutes(
             .slice(0, MAX_CUSTOM_PROMPT_LENGTH)
             // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control char strip
             .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, "")
-        : null;
+        : null
 
-      const isValidSkill = /^[a-z0-9-]+$/.test(skill);
+      const isValidSkill = /^[a-z0-9-]+$/.test(skill)
       if (!isValidSkill) {
-        res.writeHead(400, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ error: "invalid skill" }));
-        return true;
+        res.writeHead(400, { "Content-Type": "application/json" })
+        res.end(JSON.stringify({ error: "invalid skill" }))
+        return true
       }
 
       if (storyId && runningSessionProcesses.size > 0) {
-        const storeForDupCheck = await readAnalyticsStore();
+        const storeForDupCheck = await readAnalyticsStore()
         const duplicateSession = Object.entries(storeForDupCheck.sessions).find(
-          ([id, s]) =>
-            runningSessionProcesses.has(id) &&
-            s.storyId === storyId &&
-            s.skill === skill,
-        );
+          ([id, s]) => runningSessionProcesses.has(id) && s.storyId === storyId && s.skill === skill
+        )
         if (duplicateSession) {
-          res.writeHead(409, { "Content-Type": "application/json" });
+          res.writeHead(409, { "Content-Type": "application/json" })
           res.end(
             JSON.stringify({
               error: `${skill} is already running for story ${storyId}`,
-            }),
-          );
-          return true;
+            })
+          )
+          return true
         }
       }
 
       if (EXCLUSIVE_SKILLS.has(skill) && runningSessionProcesses.size > 0) {
-        const storeForConflictCheck = await readAnalyticsStore();
-        const deps = loadStoryDependencies();
+        const storeForConflictCheck = await readAnalyticsStore()
+        const deps = loadStoryDependencies()
 
-        const runningStoryIds = new Set<string>();
+        const runningStoryIds = new Set<string>()
         for (const [runId, runSess] of Object.entries(storeForConflictCheck.sessions)) {
           if (runningSessionProcesses.has(runId) && runSess.storyId) {
-            runningStoryIds.add(runSess.storyId);
+            runningStoryIds.add(runSess.storyId)
           }
         }
 
         const hasConflict =
           storyId !== null &&
           [...runningStoryIds].some((runningId) => {
-            const newDeps = deps[storyId] ?? [];
-            const runningDeps = deps[runningId] ?? [];
-            return (
-              newDeps.includes(runningId) || runningDeps.includes(storyId)
-            );
-          });
+            const newDeps = deps[storyId] ?? []
+            const runningDeps = deps[runningId] ?? []
+            return newDeps.includes(runningId) || runningDeps.includes(storyId)
+          })
 
-        const sameStoryRunning = storyId !== null && runningStoryIds.has(storyId);
+        const sameStoryRunning = storyId !== null && runningStoryIds.has(storyId)
 
         if (hasConflict || sameStoryRunning) {
-          res.writeHead(409, { "Content-Type": "application/json" });
-          res.end(JSON.stringify({ error: "another orchestrator task is running" }));
-          return true;
+          res.writeHead(409, { "Content-Type": "application/json" })
+          res.end(JSON.stringify({ error: "another orchestrator task is running" }))
+          return true
         }
       }
 
-      await mkdir(runtimeLogsDir, { recursive: true });
+      await mkdir(runtimeLogsDir, { recursive: true })
 
-      const timestamp = Date.now();
-      const sessionId = `workflow-${skill}-${timestamp}-${incrementSessionIdCounter()}`;
-      const promptPath = path.join(runtimeLogsDir, `${sessionId}.prompt.txt`);
-      const logPath = path.join(runtimeLogsDir, `${sessionId}.log`);
+      const timestamp = Date.now()
+      const sessionId = `workflow-${skill}-${timestamp}-${incrementSessionIdCounter()}`
+      const promptPath = path.join(runtimeLogsDir, `${sessionId}.prompt.txt`)
+      const logPath = path.join(runtimeLogsDir, `${sessionId}.log`)
 
-      const skillModel = SKILL_MODEL_OVERRIDES[skill] ?? DEFAULT_WORKFLOW_MODEL;
+      const skillModel = SKILL_MODEL_OVERRIDES[skill] ?? DEFAULT_WORKFLOW_MODEL
 
-      const autoResolveInstructions = autoResolve
-        ? buildAutoResolveInstructions(skill)
-        : null;
+      const autoResolveInstructions = autoResolve ? buildAutoResolveInstructions(skill) : null
 
       const prompt = customPrompt
         ? customPrompt
         : [
-            storyId
-              ? `/${skill} ${storyId}`
-              : epicId
-                ? `/${skill} ${epicId}`
-                : `/${skill}`,
+            storyId ? `/${skill} ${storyId}` : epicId ? `/${skill} ${epicId}` : `/${skill}`,
             `Model: ${skillModel}`,
             ...(storyId ? [`Story: ${storyId}`] : []),
             ...(autoResolveInstructions ? ["", autoResolveInstructions] : []),
-          ].join("\n");
+          ].join("\n")
 
-      await writeFile(promptPath, `${prompt}\n`, "utf8");
-      await writeFile(logPath, "", "utf8");
+      await writeFile(promptPath, `${prompt}\n`, "utf8")
+      await writeFile(logPath, "", "utf8")
 
-      const command = buildAgentCommand(skillModel, promptPath);
+      const command = buildAgentCommand(skillModel, promptPath)
       const session = createRuntimeSession({
         id: sessionId,
         skill,
@@ -541,7 +514,7 @@ export async function handleWorkflowRoutes(
         command,
         promptPath,
         logPath,
-      });
+      })
 
       await upsertAnalyticsSession({
         sessionId: session.id,
@@ -557,23 +530,34 @@ export async function handleWorkflowRoutes(
         promptPath: session.promptPath,
         command: session.command,
         worktreePath: session.worktreePath,
-      });
+      })
 
-      await startRuntimeSession(session, {
-        upsertSession: upsertAnalyticsSession,
-        toAnalyticsUpdate: sessionToAnalyticsUpdate,
-        persistSessionAnalytics,
-      });
-      setActiveWorkflowSkill(skill);
+      try {
+        await startRuntimeSession(session, {
+          upsertSession: upsertAnalyticsSession,
+          toAnalyticsUpdate: sessionToAnalyticsUpdate,
+          persistSessionAnalytics,
+        })
+      } catch (startError) {
+        session.status = "failed"
+        session.error = `Failed to start session: ${String(startError)}`
+        session.endedAt = new Date().toISOString()
+        await upsertAnalyticsSession(sessionToAnalyticsUpdate(session))
+        res.writeHead(500, { "Content-Type": "application/json" })
+        res.end(JSON.stringify({ error: session.error }))
+        return true
+      }
+      setActiveWorkflowSkill(skill)
 
-      res.writeHead(202, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ status: "started", sessionId }));
-    } catch (runSkillError) {
-      res.writeHead(500, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ error: String(runSkillError) }));
-    }
-    return true;
+      res.writeHead(202, { "Content-Type": "application/json" })
+      res.end(JSON.stringify({ status: "started", sessionId }))
+      } catch (runSkillError) {
+        res.writeHead(500, { "Content-Type": "application/json" })
+        res.end(JSON.stringify({ error: String(runSkillError) }))
+      }
+    })
+    return true
   }
 
-  return false;
+  return false
 }

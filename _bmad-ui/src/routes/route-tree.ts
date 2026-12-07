@@ -19,6 +19,7 @@ import { improvementWorkflowRoute } from "./improvement-workflow"
 import { prepareStoryRoute } from "./prepare-story.$storyId"
 import { sessionDetailRoute } from "./session.$sessionId"
 import { sessionsRoute } from "./sessions"
+import { settingsRoute } from "./settings"
 import { setupRoute } from "./setup"
 import { storyDetailRoute } from "./story.$storyId"
 import { workflowLayoutRoute } from "./workflow"
@@ -35,6 +36,7 @@ export const routeTree = rootRoute.addChildren([
   storyDetailRoute,
   sessionDetailRoute,
   setupRoute,
+  settingsRoute,
   boardRoute,
   docsRoute,
   docDetailRoute,

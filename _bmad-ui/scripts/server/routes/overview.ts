@@ -1,8 +1,23 @@
-import { existsSync } from "node:fs";
-import { readdir, readFile } from "node:fs/promises";
-import path from "node:path";
-import type { IncomingMessage, ServerResponse } from "node:http";
-import type { RuntimeState } from "../runtime/index.ts";
+import { existsSync } from "node:fs"
+import { readdir, readFile } from "node:fs/promises"
+import type { IncomingMessage, ServerResponse } from "node:http"
+import path from "node:path"
+import {
+  analyticsToRuntimeSession,
+  readAgentSessionsFile,
+  readAnalyticsStore,
+  upsertAnalyticsSession,
+} from "../analytics/index.ts"
+import {
+  buildDependencyTree,
+  getEpicsFile,
+  loadStoryDependencies,
+  parseEpicMarkdownRows,
+  summarizeEpicConsistency,
+} from "../epics/index.ts"
+import { getExternalCliProcesses } from "../logs/index.ts"
+import { getProjectPaths } from "../paths.ts"
+import type { RuntimeState } from "../runtime/index.ts"
 import {
   activeWorkflowSkill,
   ensureRunningProcessStateIsFresh,
@@ -11,70 +26,50 @@ import {
   runningProcessCanAcceptInput,
   runningSessionProcesses,
   setActiveWorkflowSkill,
-} from "../runtime/index.ts";
-import {
-  STORY_WORKFLOW_STEPS,
-  loadSprintOverview,
-  summarizeEpicSteps,
-} from "../sprint/index.ts";
-import {
-  buildDependencyTree,
-  epicsFile,
-  loadStoryDependencies,
-  parseEpicMarkdownRows,
-  summarizeEpicConsistency,
-} from "../epics/index.ts";
-import { getExternalCliProcesses } from "../logs/index.ts";
-import {
-  analyticsToRuntimeSession,
-  readAnalyticsStore,
-  upsertAnalyticsSession,
-} from "../analytics/index.ts";
-import { readAgentSessionsFile } from "../analytics/index.ts";
-import { artifactsRoot } from "../paths.ts";
+} from "../runtime/index.ts"
+import { loadSprintOverview, STORY_WORKFLOW_STEPS, summarizeEpicSteps } from "../sprint/index.ts"
 
 export async function buildOverviewPayload() {
-  ensureRunningProcessStateIsFresh();
-  const store = await readAnalyticsStore();
-  const analyticsSessions = Object.values(store.sessions);
-  await markZombieAnalyticsSessionsFailed(analyticsSessions, upsertAnalyticsSession);
-  const sprintOverview = await loadSprintOverview(analyticsSessions);
-  const externalProcesses = await getExternalCliProcesses();
-  const epicsContent = existsSync(epicsFile)
-    ? await readFile(epicsFile, "utf8")
-    : "";
-  const parsedEpicRows = parseEpicMarkdownRows(epicsContent);
+  const { artifactsRoot } = getProjectPaths()
+  ensureRunningProcessStateIsFresh()
+  const store = await readAnalyticsStore()
+  const analyticsSessions = Object.values(store.sessions)
+  await markZombieAnalyticsSessionsFailed(analyticsSessions, upsertAnalyticsSession)
+  const sprintOverview = await loadSprintOverview(analyticsSessions)
+  const externalProcesses = await getExternalCliProcesses()
+  const epicsFile = getEpicsFile()
+  const epicsContent = existsSync(epicsFile) ? await readFile(epicsFile, "utf8") : ""
+  const parsedEpicRows = parseEpicMarkdownRows(epicsContent)
   const dependencyTree = {
     nodes: buildDependencyTree(parsedEpicRows, sprintOverview),
-  };
-  const epicConsistency = summarizeEpicConsistency(parsedEpicRows, sprintOverview);
-  const storyDependencies = loadStoryDependencies();
+  }
+  const epicConsistency = summarizeEpicConsistency(parsedEpicRows, sprintOverview)
+  const storyDependencies = loadStoryDependencies()
 
   const listArtifactDir = async (dir: string): Promise<string[]> => {
-    const dirPath = path.join(artifactsRoot, dir);
+    const dirPath = path.join(artifactsRoot, dir)
     try {
-      const entries = await readdir(dirPath, { withFileTypes: true });
-      return entries.filter((e) => e.isFile()).map((e) => e.name);
+      const entries = await readdir(dirPath, { withFileTypes: true })
+      return entries.filter((e) => e.isFile()).map((e) => e.name)
     } catch {
-      return [];
+      return []
     }
-  };
-
-  const [planningArtifactFiles, implementationArtifactFiles, agentSessions] =
-    await Promise.all([
-      listArtifactDir("planning-artifacts"),
-      listArtifactDir("implementation-artifacts"),
-      readAgentSessionsFile(),
-    ]);
-
-  const runningSession = analyticsSessions.find((s) => s.status === "running");
-  if (runningSession) {
-    setActiveWorkflowSkill(runningSession.skill);
-  } else if (activeWorkflowSkill && !runningSessionProcesses.size) {
-    setActiveWorkflowSkill(null);
   }
 
-  const runtimeSessions = analyticsSessions.map(analyticsToRuntimeSession);
+  const [planningArtifactFiles, implementationArtifactFiles, agentSessions] = await Promise.all([
+    listArtifactDir("planning-artifacts"),
+    listArtifactDir("implementation-artifacts"),
+    readAgentSessionsFile(),
+  ])
+
+  const runningSession = analyticsSessions.find((s) => s.status === "running")
+  if (runningSession) {
+    setActiveWorkflowSkill(runningSession.skill)
+  } else if (activeWorkflowSkill && !runningSessionProcesses.size) {
+    setActiveWorkflowSkill(null)
+  }
+
+  const runtimeSessions = analyticsSessions.map(analyticsToRuntimeSession)
   const pseudoRuntimeState: RuntimeState = {
     status: "idle",
     startedAt: "",
@@ -87,7 +82,7 @@ export async function buildOverviewPayload() {
     parallelCandidate: null,
     sessions: runtimeSessions,
     notes: [],
-  };
+  }
 
   return {
     steps: STORY_WORKFLOW_STEPS,
@@ -107,24 +102,24 @@ export async function buildOverviewPayload() {
     implementationArtifactFiles,
     activeWorkflowSkill,
     agentSessions,
-  };
+  }
 }
 
 export async function handleOverviewRoutes(
   requestUrl: URL,
   req: IncomingMessage,
-  res: ServerResponse,
+  res: ServerResponse
 ): Promise<boolean> {
   if (requestUrl.pathname === "/api/overview" && req.method === "GET") {
     try {
-      const payload = await buildOverviewPayload();
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify(payload));
+      const payload = await buildOverviewPayload()
+      res.writeHead(200, { "Content-Type": "application/json" })
+      res.end(JSON.stringify(payload))
     } catch (error) {
-      res.writeHead(500, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ error: String(error) }));
+      res.writeHead(500, { "Content-Type": "application/json" })
+      res.end(JSON.stringify({ error: String(error) }))
     }
-    return true;
+    return true
   }
 
   if (requestUrl.pathname === "/api/events/overview" && req.method === "GET") {
@@ -132,31 +127,29 @@ export async function handleOverviewRoutes(
       "Content-Type": "text/event-stream",
       "Cache-Control": "no-cache, no-transform",
       Connection: "keep-alive",
-    });
+    })
 
-    let lastPayload = "";
+    let lastPayload = ""
 
     const push = async () => {
       try {
-        const payload = await buildOverviewPayload();
-        const nextPayload = JSON.stringify(payload);
+        const payload = await buildOverviewPayload()
+        const nextPayload = JSON.stringify(payload)
         if (nextPayload !== lastPayload) {
-          lastPayload = nextPayload;
-          res.write(`data: ${nextPayload}\n\n`);
+          lastPayload = nextPayload
+          res.write(`data: ${nextPayload}\n\n`)
         }
       } catch (error) {
-        res.write(
-          `event: error\ndata: ${JSON.stringify({ error: String(error) })}\n\n`,
-        );
+        res.write(`event: error\ndata: ${JSON.stringify({ error: String(error) })}\n\n`)
       }
-    };
+    }
 
-    await push();
-    const interval = setInterval(push, 1000);
-    req.on("close", () => clearInterval(interval));
+    await push()
+    const interval = setInterval(push, 1000)
+    req.on("close", () => clearInterval(interval))
 
-    return true;
+    return true
   }
 
-  return false;
+  return false
 }

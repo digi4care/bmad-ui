@@ -1,21 +1,18 @@
-import { existsSync, readFileSync } from "node:fs";
-import { writeFile } from "node:fs/promises";
-import type { IncomingMessage, ServerResponse } from "node:http";
-import { z } from "zod";
-import {
-  linksFile,
-  parseSimpleYamlList,
-  serializeLinksYaml,
-} from "../links-notes/links.ts";
-import type { LinkItem } from "../links-notes/links.ts";
-import { readRequestBody } from "./utils.ts";
+import { existsSync, readFileSync } from "node:fs"
+import { mkdir, writeFile } from "node:fs/promises"
+import type { IncomingMessage, ServerResponse } from "node:http"
+import path from "node:path"
+import { z } from "zod"
+import type { LinkItem } from "../links-notes/links.ts"
+import { getLinksFile, parseSimpleYamlList, serializeLinksYaml } from "../links-notes/links.ts"
+import { readRequestBody } from "./utils.ts"
 
 const linksPostSchema = z.object({
   title: z.string(),
   subtitle: z.string().optional(),
   url: z.string(),
   icon: z.string().optional(),
-});
+})
 
 const linksPutSchema = z.object({
   index: z.number(),
@@ -23,124 +20,124 @@ const linksPutSchema = z.object({
   subtitle: z.string().optional(),
   url: z.string().optional(),
   icon: z.string().optional(),
-});
+})
 
-const linksDeleteSchema = z.object({ index: z.number() });
+const linksDeleteSchema = z.object({ index: z.number() })
 
 export async function handleLinksRoutes(
   requestUrl: URL,
   req: IncomingMessage,
-  res: ServerResponse,
+  res: ServerResponse
 ): Promise<boolean> {
   if (requestUrl.pathname !== "/api/links") {
-    return false;
+    return false
   }
+  const linksFile = getLinksFile()
 
   if (req.method === "GET") {
     try {
-      let links: LinkItem[] = [];
+      let links: LinkItem[] = []
       if (existsSync(linksFile)) {
-        const raw = readFileSync(linksFile, "utf8");
-        const parsed = parseSimpleYamlList(raw, "links");
-        links = parsed as LinkItem[];
+        const raw = readFileSync(linksFile, "utf8")
+        const parsed = parseSimpleYamlList(raw, "links")
+        links = parsed as LinkItem[]
       }
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ links }));
+      res.writeHead(200, { "Content-Type": "application/json" })
+      res.end(JSON.stringify({ links }))
     } catch (linksError) {
-      res.writeHead(500, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ error: String(linksError) }));
+      res.writeHead(500, { "Content-Type": "application/json" })
+      res.end(JSON.stringify({ error: String(linksError) }))
     }
-    return true;
+    return true
   }
 
   if (req.method === "POST") {
     try {
-      const rawBody = await readRequestBody(req);
-      const { title, subtitle, url, icon } = linksPostSchema.parse(
-        JSON.parse(rawBody),
-      );
+      const rawBody = await readRequestBody(req)
+      const { title, subtitle, url, icon } = linksPostSchema.parse(JSON.parse(rawBody))
       if (!title || !url) {
-        res.writeHead(400, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ error: "title and url are required" }));
-        return true;
+        res.writeHead(400, { "Content-Type": "application/json" })
+        res.end(JSON.stringify({ error: "title and url are required" }))
+        return true
       }
-      let links: LinkItem[] = [];
+      let links: LinkItem[] = []
       if (existsSync(linksFile)) {
-        const raw = readFileSync(linksFile, "utf8");
-        links = parseSimpleYamlList(raw, "links") as LinkItem[];
+        const raw = readFileSync(linksFile, "utf8")
+        links = parseSimpleYamlList(raw, "links") as LinkItem[]
       }
-      links.push({ title, subtitle: subtitle || "", url, icon: icon || "link" });
-      await writeFile(linksFile, serializeLinksYaml(links), "utf8");
-      res.writeHead(201, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ links }));
+      links.push({ title, subtitle: subtitle || "", url, icon: icon || "link" })
+      await mkdir(path.dirname(linksFile), { recursive: true })
+      await writeFile(linksFile, serializeLinksYaml(links), "utf8")
+      res.writeHead(201, { "Content-Type": "application/json" })
+      res.end(JSON.stringify({ links }))
     } catch (addLinkError) {
-      res.writeHead(500, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ error: String(addLinkError) }));
+      res.writeHead(500, { "Content-Type": "application/json" })
+      res.end(JSON.stringify({ error: String(addLinkError) }))
     }
-    return true;
+    return true
   }
 
   if (req.method === "PUT") {
     try {
-      const rawBody = await readRequestBody(req);
-      const { index, title, subtitle, url, icon } = linksPutSchema.parse(
-        JSON.parse(rawBody),
-      );
-      let links: LinkItem[] = [];
+      const rawBody = await readRequestBody(req)
+      const { index, title, subtitle, url, icon } = linksPutSchema.parse(JSON.parse(rawBody))
+      let links: LinkItem[] = []
       if (existsSync(linksFile)) {
-        const raw = readFileSync(linksFile, "utf8");
-        links = parseSimpleYamlList(raw, "links") as LinkItem[];
+        const raw = readFileSync(linksFile, "utf8")
+        links = parseSimpleYamlList(raw, "links") as LinkItem[]
       }
       if (index < 0 || index >= links.length) {
-        res.writeHead(400, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ error: "invalid index" }));
-        return true;
+        res.writeHead(400, { "Content-Type": "application/json" })
+        res.end(JSON.stringify({ error: "invalid index" }))
+        return true
       }
-      if (title !== undefined) links[index].title = title;
-      if (subtitle !== undefined) links[index].subtitle = subtitle;
-      if (url !== undefined) links[index].url = url;
-      if (icon !== undefined) links[index].icon = icon;
-      await writeFile(linksFile, serializeLinksYaml(links), "utf8");
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ links }));
+      if (title !== undefined) links[index].title = title
+      if (subtitle !== undefined) links[index].subtitle = subtitle
+      if (url !== undefined) links[index].url = url
+      if (icon !== undefined) links[index].icon = icon
+      await mkdir(path.dirname(linksFile), { recursive: true })
+      await writeFile(linksFile, serializeLinksYaml(links), "utf8")
+      res.writeHead(200, { "Content-Type": "application/json" })
+      res.end(JSON.stringify({ links }))
     } catch (updateLinkError) {
-      res.writeHead(500, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ error: String(updateLinkError) }));
+      res.writeHead(500, { "Content-Type": "application/json" })
+      res.end(JSON.stringify({ error: String(updateLinkError) }))
     }
-    return true;
+    return true
   }
 
   if (req.method === "DELETE") {
     try {
-      const indexParam = requestUrl.searchParams.get("index");
+      const indexParam = requestUrl.searchParams.get("index")
       if (indexParam === null) {
-        res.writeHead(400, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ error: "index query param required" }));
-        return true;
+        res.writeHead(400, { "Content-Type": "application/json" })
+        res.end(JSON.stringify({ error: "index query param required" }))
+        return true
       }
       const { index } = linksDeleteSchema.parse({
         index: Number.parseInt(indexParam, 10),
-      });
-      let links: LinkItem[] = [];
+      })
+      let links: LinkItem[] = []
       if (existsSync(linksFile)) {
-        const raw = readFileSync(linksFile, "utf8");
-        links = parseSimpleYamlList(raw, "links") as LinkItem[];
+        const raw = readFileSync(linksFile, "utf8")
+        links = parseSimpleYamlList(raw, "links") as LinkItem[]
       }
       if (index < 0 || index >= links.length) {
-        res.writeHead(400, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ error: "invalid index" }));
-        return true;
+        res.writeHead(400, { "Content-Type": "application/json" })
+        res.end(JSON.stringify({ error: "invalid index" }))
+        return true
       }
-      links.splice(index, 1);
-      await writeFile(linksFile, serializeLinksYaml(links), "utf8");
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ links }));
+      links.splice(index, 1)
+      await mkdir(path.dirname(linksFile), { recursive: true })
+      await writeFile(linksFile, serializeLinksYaml(links), "utf8")
+      res.writeHead(200, { "Content-Type": "application/json" })
+      res.end(JSON.stringify({ links }))
     } catch (deleteLinkError) {
-      res.writeHead(500, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ error: String(deleteLinkError) }));
+      res.writeHead(500, { "Content-Type": "application/json" })
+      res.end(JSON.stringify({ error: String(deleteLinkError) }))
     }
-    return true;
+    return true
   }
 
-  return false;
+  return false
 }

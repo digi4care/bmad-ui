@@ -1,6 +1,7 @@
 import { createRoute, Link, useNavigate, useParams } from "@tanstack/react-router"
 import { type FormEvent, useCallback, useEffect, useRef, useState } from "react"
 import { StatusBadge } from "../app"
+import { apiFetch } from "../lib/api"
 import { apiUrl, IS_LOCAL_MODE } from "../lib/mode"
 import type { SessionDetailResponse } from "../types"
 import { rootRoute } from "./__root"
@@ -394,7 +395,7 @@ function SessionDetailPage() {
 
     const load = async () => {
       try {
-        const response = await fetch(apiUrl(`/api/session/${encodeURIComponent(sessionId)}`))
+        const response = await apiFetch(apiUrl(`/api/session/${encodeURIComponent(sessionId)}`))
         if (!response.ok) {
           throw new Error(`session detail request failed: ${response.status}`)
         }
@@ -453,7 +454,7 @@ function SessionDetailPage() {
       setSendError(null)
 
       try {
-        const response = await fetch(`/api/session/${encodeURIComponent(sessionId)}/input`, {
+        const response = await apiFetch(`/api/session/${encodeURIComponent(sessionId)}/input`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ message }),
@@ -477,7 +478,7 @@ function SessionDetailPage() {
     setSessionActionPending("start")
     setSendError(null)
     try {
-      const response = await fetch(`/api/session/${encodeURIComponent(sessionId)}/start`, {
+      const response = await apiFetch(`/api/session/${encodeURIComponent(sessionId)}/start`, {
         method: "POST",
       })
 
@@ -495,7 +496,7 @@ function SessionDetailPage() {
     setSessionActionPending("abort")
     setSendError(null)
     try {
-      const response = await fetch(`/api/session/${encodeURIComponent(sessionId)}/abort`, {
+      const response = await apiFetch(`/api/session/${encodeURIComponent(sessionId)}/abort`, {
         method: "POST",
       })
 

@@ -3,7 +3,8 @@
  * and local-only features (agent server, session prompts, skill runs)
  * are disabled. Data is served from pre-built static JSON files.
  */
-export const IS_LOCAL_MODE = import.meta.env.DEV
+export const IS_GLOBAL_APP = import.meta.env.MODE === "global"
+export const IS_LOCAL_MODE = import.meta.env.DEV || IS_GLOBAL_APP
 
 /**
  * Tooltip shown on action buttons that are disabled in production.
