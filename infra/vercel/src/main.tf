@@ -38,6 +38,7 @@ resource "vercel_project_environment_variable" "variables" {
   project_id = vercel_project.main.id
   key        = each.key
   value      = each.value
+  sensitive  = true
   target     = ["development", "preview", "production"]
 }
 
