@@ -1,6 +1,8 @@
 import type { IncomingMessage, ServerResponse } from "node:http"
 import {
   AcpSessionBusyError,
+  AcpPermissionOptionError,
+  AcpPermissionRequestNotFoundError,
   AcpSessionInactiveError,
   AcpSessionManager,
   AcpSessionNotFoundError,
@@ -22,6 +24,7 @@ const SESSION_ENTRY_REGEX = /^\/api\/acp\/sessions\/([^/]+)$/
 const SESSION_EVENTS_REGEX = /^\/api\/acp\/sessions\/([^/]+)\/events$/
 const SESSION_PROMPT_REGEX = /^\/api\/acp\/sessions\/([^/]+)\/prompt$/
 const SESSION_CANCEL_REGEX = /^\/api\/acp\/sessions\/([^/]+)\/cancel$/
+const SESSION_PERMISSION_REGEX = /^\/api\/acp\/sessions\/([^/]+)\/permissions\/([^/]+)$/
 
 export async function handleAcpSessionRoutes(
   requestUrl: URL,
@@ -158,6 +161,47 @@ export async function handleAcpSessionRoutes(
       sendJson(res, 202, { accepted: true })
     } catch (error) {
       sendSessionError(res, error)
+    }
+    return true
+  }
+
+
+  const permissionMatch = SESSION_PERMISSION_REGEX.exec(pathname)
+  if (permissionMatch && req.method === "POST") {
+    const id = decodeURIComponent(permissionMatch[1])
+    const requestId = decodeURIComponent(permissionMatch[2])
+    const input = await readJsonPayload(req, res)
+    if (!input) return true
+    const projectRoot = getActiveProjectRoot()
+    if (projectRoot) await sessions.restoreProjectSessions(projectRoot)
+    const state = sessions.get(id)
+    if (!state || (!sessions.isInMemorySession(id) && state.projectRoot !== projectRoot)) {
+      sendJson(res, 404, { error: "ACP session not found" })
+      return true
+    }
+    const hasOption = typeof input.optionId === "string"
+    const hasCancelled = input.outcome === "cancelled"
+    if ((hasOption && hasCancelled) || (!hasOption && !hasCancelled)) {
+      sendJson(res, 400, { error: "Invalid permission decision" })
+      return true
+    }
+    try {
+      sessions.resolvePermission(
+        id,
+        requestId,
+        hasOption ? { optionId: input.optionId as string } : { outcome: "cancelled" }
+      )
+      sendJson(res, 202, { accepted: true })
+    } catch (error) {
+      if (error instanceof AcpPermissionRequestNotFoundError) {
+        sendJson(res, 404, { error: error.message })
+      } else if (error instanceof AcpPermissionOptionError) {
+        sendJson(res, 400, { error: error.message })
+      } else if (error instanceof AcpSessionInactiveError) {
+        sendJson(res, 409, { error: error.message })
+      } else {
+        sendJson(res, 500, { error: "ACP session operation failed" })
+      }
     }
     return true
   }

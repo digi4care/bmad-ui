@@ -19,7 +19,7 @@ const temporaryRoots: string[] = []
 let server: ReturnType<typeof createServer> | null = null
 
 async function createFixture(
-  mode: "stream" | "cancel" | "prompt-error",
+  mode: "stream" | "cancel" | "prompt-error" | "permission",
   initialSessionManager: AcpSessionManager = acpSessionManager
 ) {
   const root = await mkdtemp(path.join(tmpdir(), "bmad-ui-acp-session-"))
@@ -121,6 +121,17 @@ type FakeAgentCapture = {
   prompt?: string
   promptReady?: boolean
   cancelReceived?: boolean
+  permissionPending?: boolean
+  permissionRequest?: {
+    sessionId: string
+    toolCall: Record<string, unknown>
+    options: Array<Record<string, unknown>>
+  }
+  permissionResponse?: {
+    outcome:
+      | { outcome: "selected"; optionId: string }
+      | { outcome: "cancelled" }
+  }
   orphanPid?: number
 }
 
@@ -466,6 +477,196 @@ describe("ACP session API", () => {
       await reader?.cancel().catch(() => undefined)
     }
   }, 10_000)
+  it("keeps a permission request pending across SSE disconnect and forwards the selected option", async () => {
+    const fixture = await createFixture("permission")
+    const sessionId = await startSession(fixture.origin, fixture.harness.id)
+    const eventsResponse = await fetch(
+      `${fixture.origin}/api/acp/sessions/${encodeURIComponent(sessionId)}/events`
+    )
+    const reader = eventsResponse.body?.getReader()
+    try {
+      if (!reader) throw new Error("ACP event stream did not have a response body")
+      const nextEvent = createEventReader(reader)
+      expect(await nextEventWithin(nextEvent)).toMatchObject({
+        type: "session_status",
+        status: "active",
+      })
+
+      const promptResponse = await fetch(
+        `${fixture.origin}/api/acp/sessions/${encodeURIComponent(sessionId)}/prompt`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ message: "Request permission to read a file" }),
+        }
+      )
+      expect(promptResponse.status).toBe(202)
+      expect(await nextEventWithin(nextEvent)).toMatchObject({
+        type: "prompt_sent",
+        message: "Request permission to read a file",
+      })
+      const permissionRequest = await nextEventWithin(nextEvent)
+      expect(permissionRequest).toMatchObject({
+        type: "permission_request",
+        requestId: expect.any(String),
+        title: "Read a protected file",
+        toolCall: {
+          toolCallId: "permission-tool-call",
+          title: "Read a protected file",
+          kind: "read",
+          status: "pending",
+          rawInput: { path: "secrets.txt" },
+        },
+        options: [
+          { optionId: "allow-once", name: "Allow once", kind: "allow_once" },
+          { optionId: "reject-once", name: "Reject once", kind: "reject_once" },
+        ],
+      })
+      const requestId = permissionRequest.requestId as string
+      await waitForCapture(fixture.capturePath, (capture) => capture.permissionPending === true)
+
+      await reader.cancel()
+      await delay(100)
+      const afterDisconnect = await readCapture(fixture.capturePath)
+      expect(afterDisconnect.permissionPending).toBe(true)
+      expect(afterDisconnect).not.toHaveProperty("permissionResponse")
+
+      const decisionResponse = await fetch(
+        `${fixture.origin}/api/acp/sessions/${encodeURIComponent(sessionId)}/permissions/${encodeURIComponent(requestId)}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ optionId: "allow-once" }),
+        }
+      )
+      expect(decisionResponse.status).toBe(202)
+
+      const resolvedCapture = await waitForCapture(
+        fixture.capturePath,
+        (capture) => capture.permissionResponse !== undefined
+      )
+      expect(resolvedCapture).toMatchObject({
+        permissionPending: false,
+        permissionResponse: {
+          outcome: { outcome: "selected", optionId: "allow-once" },
+        },
+      })
+
+      const replayResponse = await fetch(
+        `${fixture.origin}/api/acp/sessions/${encodeURIComponent(sessionId)}/events`
+      )
+      expect(replayResponse.status).toBe(200)
+      const replayReader = replayResponse.body?.getReader()
+      try {
+        if (!replayReader) throw new Error("ACP replay stream did not have a response body")
+        const nextReplay = createEventReader(replayReader)
+        const replayed = []
+        for (let index = 0; index < 6; index += 1) {
+          replayed.push(await nextEventWithin(nextReplay))
+        }
+        expect(replayed.map((event) => event.type)).toEqual([
+          "session_status",
+          "prompt_sent",
+          "permission_request",
+          "permission_resolved",
+          "tool_call_update",
+          "prompt_completed",
+        ])
+        expect(replayed[3]).toMatchObject({
+          type: "permission_resolved",
+          requestId,
+        })
+        expect(replayed[4]).toMatchObject({
+          type: "tool_call_update",
+          toolCallId: "permission-tool-call",
+          status: "completed",
+        })
+        expect(replayed[5]).toMatchObject({
+          type: "prompt_completed",
+          stopReason: "end_turn",
+        })
+      } finally {
+        await replayReader?.cancel()
+      }
+    } finally {
+      await reader?.cancel().catch(() => undefined)
+    }
+  }, 10_000)
+
+  it("cancels an unanswered permission request after its bounded timeout", async () => {
+    const permissionManager = new AcpSessionManager({ permissionTimeoutMs: 250 })
+    const fixture = await createFixture("permission", permissionManager)
+    const sessionId = await startSession(fixture.origin, fixture.harness.id)
+    const eventsResponse = await fetch(
+      `${fixture.origin}/api/acp/sessions/${encodeURIComponent(sessionId)}/events`
+    )
+    const reader = eventsResponse.body?.getReader()
+    try {
+      if (!reader) throw new Error("ACP event stream did not have a response body")
+      const nextEvent = createEventReader(reader)
+      await nextEventWithin(nextEvent)
+      const promptResponse = await fetch(
+        `${fixture.origin}/api/acp/sessions/${encodeURIComponent(sessionId)}/prompt`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ message: "Wait for a permission decision" }),
+        }
+      )
+      expect(promptResponse.status).toBe(202)
+      expect(await nextEventWithin(nextEvent)).toMatchObject({ type: "prompt_sent" })
+      const permissionRequest = await nextEventWithin(nextEvent)
+      expect(permissionRequest).toMatchObject({ type: "permission_request" })
+      await waitForCapture(fixture.capturePath, (capture) => capture.permissionPending === true)
+
+      await reader.cancel()
+      const resolvedCapture = await waitForCapture(
+        fixture.capturePath,
+        (capture) => capture.permissionResponse !== undefined
+      )
+      expect(resolvedCapture).toMatchObject({
+        permissionPending: false,
+        permissionResponse: { outcome: { outcome: "cancelled" } },
+      })
+
+      const replayResponse = await fetch(
+        `${fixture.origin}/api/acp/sessions/${encodeURIComponent(sessionId)}/events`
+      )
+      expect(replayResponse.status).toBe(200)
+      const replayReader = replayResponse.body?.getReader()
+      try {
+        if (!replayReader) throw new Error("ACP replay stream did not have a response body")
+        const nextReplay = createEventReader(replayReader)
+        const replayed = []
+        for (let index = 0; index < 6; index += 1) {
+          replayed.push(await nextEventWithin(nextReplay))
+        }
+        expect(replayed.map((event) => event.type)).toEqual([
+          "session_status",
+          "prompt_sent",
+          "permission_request",
+          "permission_resolved",
+          "tool_call_update",
+          "prompt_completed",
+        ])
+        expect(replayed[4]).toMatchObject({
+          type: "tool_call_update",
+          toolCallId: "permission-tool-call",
+          status: "failed",
+        })
+        expect(replayed[5]).toMatchObject({
+          type: "prompt_completed",
+          stopReason: "end_turn",
+        })
+      } finally {
+        await replayReader?.cancel()
+      }
+    } finally {
+      await reader?.cancel().catch(() => undefined)
+      await permissionManager.shutdown()
+    }
+  }, 10_000)
+
   it("restores session metadata and prior events from project user data after restart", async () => {
     const previousXdgDataHome = process.env.XDG_DATA_HOME
     const userDataHome = await mkdtemp(path.join(tmpdir(), "bmad-ui-acp-user-data-"))

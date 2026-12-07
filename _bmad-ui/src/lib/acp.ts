@@ -25,6 +25,9 @@ export type AcpChatItem = {
   tone: "info" | "error" | "stopping" | null
   toolCallId: string | null
   thought?: boolean
+  status?: string | null
+  rawInput?: unknown
+  rawOutput?: unknown
 }
 
 type TextChunk = { type?: unknown; text?: unknown }
@@ -96,14 +99,23 @@ export function buildAcpChatItems(events: AcpSessionEvent[]): AcpChatItem[] {
       }
       case "tool_call": {
         closeAssistant()
-        const name = typeof event.name === "string" ? event.name : "tool"
+        const name =
+          typeof event.title === "string"
+            ? event.title
+            : typeof event.name === "string"
+              ? event.name
+              : "tool"
         const toolCallId = typeof event.toolCallId === "string" ? event.toolCallId : null
+        const status = typeof event.status === "string" ? event.status : null
         items.push({
           id: `tool-${seq}`,
           kind: "tool",
           text: name,
           tone: null,
           toolCallId,
+          status,
+          rawInput: event.rawInput,
+          rawOutput: event.rawOutput,
         })
         break
       }
@@ -111,8 +123,15 @@ export function buildAcpChatItems(events: AcpSessionEvent[]): AcpChatItem[] {
         const toolCallId = typeof event.toolCallId === "string" ? event.toolCallId : null
         const existing = toolCallId ? items.find((item) => item.toolCallId === toolCallId) : undefined
         if (existing) {
-          const status = typeof event.status === "string" ? ` — ${event.status}` : ""
-          existing.text = `${existing.text.replace(/ — (?:pending|in_progress|completed|failed)$/, "")}${status}`
+          const status = typeof event.status === "string" ? event.status : existing.status ?? null
+          const title = typeof event.title === "string" ? event.title : null
+          if (title) existing.text = title
+          else if (typeof event.name === "string" && !existing.text) existing.text = event.name
+          existing.status = status
+          if (event.rawInput !== undefined) existing.rawInput = event.rawInput
+          if (event.rawOutput !== undefined) existing.rawOutput = event.rawOutput
+          const suffix = status ? ` — ${status}` : ""
+          existing.text = `${existing.text.replace(/ — (?:pending|in_progress|completed|failed)$/, "")}${suffix}`
         }
         break
       }
