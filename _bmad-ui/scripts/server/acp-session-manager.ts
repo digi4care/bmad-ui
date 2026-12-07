@@ -1,7 +1,7 @@
 import { type ChildProcess, spawn } from "node:child_process"
 import { randomUUID } from "node:crypto"
 import { createWriteStream } from "node:fs"
-import { mkdir } from "node:fs/promises"
+import { appendFile, mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises"
 import type { ServerResponse } from "node:http"
 import path from "node:path"
 import { Readable, Writable } from "node:stream"
@@ -15,6 +15,8 @@ import { assertChildLaunchAdmissionOpen, stopRuntimeProcessTrees } from "./runti
 const INITIALIZE_TIMEOUT_MS = 15_000
 const SESSION_NEW_TIMEOUT_MS = 15_000
 const MAX_BUFFERED_EVENTS = 5_000
+const MAX_PERSISTED_EVENTS = MAX_BUFFERED_EVENTS * 2
+const SESSION_ID_PATTERN = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
 const STDERR_TAIL_BYTES = 8 * 1024
 const CHILD_STOP_TIMEOUT_MS = 3_000
 const CHILD_FORCE_STOP_TIMEOUT_MS = 2_000
@@ -69,6 +71,70 @@ type SessionRuntime = {
   promptInFlight: boolean
   promptSettled: Promise<void> | null
   cancelRequested: boolean
+  statePath: string
+  eventsPath: string
+  persistenceQueue: Promise<void>
+  persistedEventCount: number
+  persistenceError: string | null
+}
+type RestoredSession = {
+  state: AcpSessionState
+  events: SessionEvent[]
+}
+
+function isAcpSessionState(value: unknown): value is AcpSessionState {
+  if (!value || typeof value !== "object") return false
+  const state = value as Record<string, unknown>
+  return (
+    typeof state.id === "string" &&
+    typeof state.harnessId === "string" &&
+    typeof state.harnessLabel === "string" &&
+    typeof state.projectRoot === "string" &&
+    ["starting", "active", "stopping", "closed", "failed"].includes(String(state.status)) &&
+    typeof state.createdAt === "string" &&
+    (state.endedAt === null || typeof state.endedAt === "string") &&
+    (state.agentSessionId === null || typeof state.agentSessionId === "string") &&
+    (state.lastError === null || typeof state.lastError === "string") &&
+    typeof state.stderrLogPath === "string"
+  )
+}
+
+function isSessionEvent(value: unknown): value is SessionEvent {
+  if (!value || typeof value !== "object") return false
+  const event = value as Record<string, unknown>
+  return Number.isSafeInteger(event.seq) && typeof event.type === "string"
+}
+
+function isMissingFile(error: unknown): boolean {
+  return error instanceof Error && "code" in error && error.code === "ENOENT"
+}
+
+async function writeAtomicJson(filePath: string, value: unknown): Promise<void> {
+  const temporaryPath = `${filePath}.${randomUUID()}.tmp`
+  try {
+    await writeFile(temporaryPath, `${JSON.stringify(value)}\n`, {
+      encoding: "utf8",
+      mode: 0o600,
+    })
+    await rename(temporaryPath, filePath)
+  } catch (error) {
+    await rm(temporaryPath, { force: true }).catch(() => undefined)
+    throw error
+  }
+}
+
+function parsePersistedEvents(contents: string): SessionEvent[] {
+  const events: SessionEvent[] = []
+  for (const line of contents.split(/\r?\n/)) {
+    if (!line) continue
+    try {
+      const event: unknown = JSON.parse(line)
+      if (isSessionEvent(event)) events.push(event)
+    } catch {
+      // Ignore a truncated final JSONL record; earlier records remain usable.
+    }
+  }
+  return events
 }
 
 type StartOutcome =
@@ -103,14 +169,39 @@ function deferred<T>(): {
 
 export class AcpSessionManager {
   private readonly sessions = new Map<string, SessionRuntime>()
+  private readonly archivedSessions = new Map<string, RestoredSession>()
+  private readonly projectRestorations = new Map<string, Promise<void>>()
 
   list(): AcpSessionState[] {
-    return [...this.sessions.values()].map((session) => ({ ...session.state }))
+    const states = [...this.sessions.values()].map((session) => ({ ...session.state }))
+    const liveIds = new Set(this.sessions.keys())
+    for (const [id, session] of this.archivedSessions) {
+      if (!liveIds.has(id)) states.push({ ...session.state })
+    }
+    return states
   }
 
   get(id: string): AcpSessionState | null {
     const session = this.sessions.get(id)
-    return session ? { ...session.state } : null
+    if (session) return { ...session.state }
+    const archived = this.archivedSessions.get(id)
+    return archived ? { ...archived.state } : null
+  }
+
+  isInMemorySession(id: string): boolean {
+    return this.sessions.has(id)
+  }
+  restoreProjectSessions(projectRoot: string): Promise<void> {
+    const projectDataDirectory = resolveProjectDataDirectory(projectRoot)
+    const existing = this.projectRestorations.get(projectDataDirectory)
+    if (existing) return existing
+    const restoration = this.loadProjectSessions(projectRoot, projectDataDirectory)
+    const tracked = restoration.catch((error) => {
+      this.projectRestorations.delete(projectDataDirectory)
+      throw error
+    })
+    this.projectRestorations.set(projectDataDirectory, tracked)
+    return tracked
   }
 
   // A child that died (including via process-group signals, which never set
@@ -126,10 +217,14 @@ export class AcpSessionManager {
     assertChildLaunchAdmissionOpen()
     const cwd = await resolveHarnessWorkingDirectory(projectRoot, harness.cwd)
     const id = randomUUID()
-    const logsDir = path.join(resolveProjectDataDirectory(projectRoot), "agents", "logs")
-    await mkdir(logsDir, { recursive: true })
+    const projectDataDirectory = resolveProjectDataDirectory(projectRoot)
+    const logsDir = path.join(projectDataDirectory, "agents", "logs")
+    const sessionDirectory = path.join(projectDataDirectory, "agents", "acp-sessions", id)
+    await Promise.all([
+      mkdir(logsDir, { recursive: true, mode: 0o700 }),
+      mkdir(sessionDirectory, { recursive: true, mode: 0o700 }),
+    ])
     const stderrLogPath = path.join(logsDir, `acp-${id}.stderr.log`)
-
     const child = spawn(harness.command, harness.args, {
       cwd,
       env: { ...process.env, ...harness.env },
@@ -161,6 +256,11 @@ export class AcpSessionManager {
       promptInFlight: false,
       promptSettled: null,
       cancelRequested: false,
+      statePath: path.join(sessionDirectory, "session.json"),
+      eventsPath: path.join(sessionDirectory, "events.jsonl"),
+      persistenceQueue: Promise.resolve(),
+      persistedEventCount: 0,
+      persistenceError: null,
     }
     this.sessions.set(id, session)
 
@@ -180,6 +280,7 @@ export class AcpSessionManager {
     child.once("exit", (code, signal) => this.handleChildExit(session, code, signal))
 
     try {
+      await writeAtomicJson(session.statePath, session.state)
       if (!child.stdin || !child.stdout) {
         throw new Error("ACP process stdio is unavailable")
       }
@@ -227,9 +328,10 @@ export class AcpSessionManager {
       session.state.agentSessionId = newOutcome.sessionId
       session.state.status = "active"
       this.appendEvent(session, { type: "session_status", status: "active" })
+      await this.flushSessionPersistence(session)
       return { ...session.state }
     } catch (error) {
-      if (session.state.status === "starting") {
+      if (session.state.status === "starting" || session.state.status === "active") {
         session.state.status = "failed"
         session.state.endedAt = new Date().toISOString()
         session.state.lastError = errorMessage(error)
@@ -239,25 +341,35 @@ export class AcpSessionManager {
         })
       }
       await stopRuntimeProcessTrees([child], CHILD_STOP_TIMEOUT_MS, CHILD_FORCE_STOP_TIMEOUT_MS)
+      await session.persistenceQueue
       throw error
     }
   }
 
   bufferedEvents(id: string): SessionEvent[] | null {
     const session = this.sessions.get(id)
-    return session ? [...session.events] : null
+    if (session) return [...session.events]
+    const archived = this.archivedSessions.get(id)
+    return archived ? [...archived.events] : null
   }
 
   subscribe(id: string, subscriber: ServerResponse): () => void {
     const session = this.sessions.get(id)
-    if (!session) throw new AcpSessionNotFoundError()
+    if (!session) {
+      if (!this.archivedSessions.has(id)) throw new AcpSessionNotFoundError()
+      subscriber.end()
+      return () => undefined
+    }
     session.subscribers.add(subscriber)
     return () => session.subscribers.delete(subscriber)
   }
 
   enqueuePrompt(id: string, message: string): void {
     const session = this.sessions.get(id)
-    if (!session) throw new AcpSessionNotFoundError()
+    if (!session) {
+      if (this.archivedSessions.has(id)) throw new AcpSessionInactiveError()
+      throw new AcpSessionNotFoundError()
+    }
     if (session.state.status !== "active" || !session.connection || !session.state.agentSessionId) {
       throw new AcpSessionInactiveError()
     }
@@ -274,7 +386,10 @@ export class AcpSessionManager {
 
   cancel(id: string): void {
     const session = this.sessions.get(id)
-    if (!session) throw new AcpSessionNotFoundError()
+    if (!session) {
+      if (this.archivedSessions.has(id)) throw new AcpSessionInactiveError()
+      throw new AcpSessionNotFoundError()
+    }
     if (session.state.status !== "active" || !session.connection || !session.state.agentSessionId) {
       throw new AcpSessionInactiveError()
     }
@@ -321,6 +436,119 @@ export class AcpSessionManager {
         CHILD_FORCE_STOP_TIMEOUT_MS
       )
     }
+    await Promise.all([...this.sessions.values()].map((session) => session.persistenceQueue))
+  }
+  private async loadProjectSessions(
+    projectRoot: string,
+    projectDataDirectory: string
+  ): Promise<void> {
+    const sessionsDirectory = path.join(projectDataDirectory, "agents", "acp-sessions")
+    const entries = await readdir(sessionsDirectory, { withFileTypes: true }).catch((error) => {
+      if (isMissingFile(error)) return []
+      throw error
+    })
+    for (const entry of entries) {
+      if (!entry.isDirectory() || !SESSION_ID_PATTERN.test(entry.name)) continue
+      if (this.sessions.has(entry.name) || this.archivedSessions.has(entry.name)) continue
+      const sessionDirectory = path.join(sessionsDirectory, entry.name)
+      const statePath = path.join(sessionDirectory, "session.json")
+      const eventsPath = path.join(sessionDirectory, "events.jsonl")
+      let stateContents: string
+      try {
+        stateContents = await readFile(statePath, "utf8")
+      } catch (error) {
+        if (isMissingFile(error)) continue
+        throw error
+      }
+      let storedState: unknown
+      try {
+        storedState = JSON.parse(stateContents)
+      } catch {
+        continue
+      }
+      if (
+        !isAcpSessionState(storedState) ||
+        storedState.id !== entry.name ||
+        storedState.projectRoot !== projectRoot
+      ) {
+        continue
+      }
+      const eventsContents = await readFile(eventsPath, "utf8").catch((error) => {
+        if (isMissingFile(error)) return ""
+        throw error
+      })
+      const persistedEvents = parsePersistedEvents(eventsContents)
+      const events = persistedEvents.slice(-MAX_BUFFERED_EVENTS)
+      const state: AcpSessionState = {
+        ...storedState,
+        stderrLogPath: path.join(
+          projectDataDirectory,
+          "agents",
+          "logs",
+          `acp-${entry.name}.stderr.log`
+        ),
+      }
+      if (persistedEvents.length > MAX_BUFFERED_EVENTS) {
+        await writeFile(
+          eventsPath,
+          `${events.map((event) => JSON.stringify(event)).join("\n")}\n`,
+          { encoding: "utf8", mode: 0o600 }
+        )
+      }
+      if (state.status === "starting" || state.status === "active" || state.status === "stopping") {
+        state.status = "closed"
+        state.endedAt ??= new Date().toISOString()
+        const event: SessionEvent = {
+          seq: (events[events.length - 1]?.seq ?? -1) + 1,
+          type: "session_status",
+          status: "closed",
+          message: "ACP process is no longer available after service restart",
+        }
+        events.push(event)
+        if (events.length > MAX_BUFFERED_EVENTS) events.shift()
+        await writeFile(
+          eventsPath,
+          `${events.map((storedEvent) => JSON.stringify(storedEvent)).join("\n")}\n`,
+          { encoding: "utf8", mode: 0o600 }
+        )
+        await writeAtomicJson(statePath, state)
+      }
+      this.archivedSessions.set(entry.name, { state, events })
+    }
+  }
+
+  private async flushSessionPersistence(session: SessionRuntime): Promise<void> {
+    await session.persistenceQueue
+    if (session.persistenceError) {
+      throw new Error(`Failed to persist ACP session: ${session.persistenceError}`)
+    }
+  }
+
+  private persistEvent(session: SessionRuntime, event: SessionEvent): void {
+    session.persistenceQueue = session.persistenceQueue
+      .then(async () => {
+        await appendFile(session.eventsPath, `${JSON.stringify(event)}\n`, {
+          encoding: "utf8",
+          mode: 0o600,
+        })
+        session.persistedEventCount += 1
+        if (session.persistedEventCount > MAX_PERSISTED_EVENTS) {
+          const contents = await readFile(session.eventsPath, "utf8")
+          const retained = contents.split(/\r?\n/).filter(Boolean).slice(-MAX_BUFFERED_EVENTS)
+          await writeFile(session.eventsPath, `${retained.join("\n")}\n`, {
+            encoding: "utf8",
+            mode: 0o600,
+          })
+          session.persistedEventCount = retained.length
+        }
+        await writeAtomicJson(session.statePath, session.state)
+      })
+      .catch((error) => {
+        session.persistenceError = errorMessage(error)
+        console.error(
+          `Failed to persist ACP session ${session.state.id}: ${session.persistenceError}`
+        )
+      })
   }
 
   private withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
@@ -413,6 +641,7 @@ export class AcpSessionManager {
     if (session.events.length > MAX_BUFFERED_EVENTS) {
       session.events.splice(0, session.events.length - MAX_BUFFERED_EVENTS)
     }
+    this.persistEvent(session, event)
     const frame = `data: ${JSON.stringify(event)}\n\n`
     for (const subscriber of [...session.subscribers]) {
       try {

@@ -113,6 +113,40 @@ describe("analytics persistence migration", () => {
     expect(await readFile(legacyPath, "utf8")).toBe(legacyRaw)
     expect(getAnalyticsStorePath()).toContain(path.join("user-data", "bmad-ui"))
   })
+
+  it("keeps legacy Copilot analytics read-only when persisting a new session", async () => {
+    tempDirectory = await mkdtemp(path.join(os.tmpdir(), "bmad-analytics-read-only-"))
+    const projectRoot = path.join(tempDirectory, "project")
+    process.env.XDG_DATA_HOME = path.join(tempDirectory, "user-data")
+    setActiveProjectRoot(projectRoot)
+
+    const legacyPath = path.join(projectRoot, "_bmad-ui", "agents", "agent-sessions.json")
+    await mkdir(path.dirname(legacyPath), { recursive: true })
+    const legacyRaw = JSON.stringify({
+      sessions: {
+        legacy: {
+          session_id: "legacy",
+          agent: "old-agent",
+          model: "legacy-model",
+          status: "completed",
+          start_date: "2024-01-01T00:00:00.000Z",
+          premium_requests: 2,
+          tokens: { input: 10, output: 5, total: 15 },
+        },
+      },
+    })
+    await writeFile(legacyPath, legacyRaw)
+
+    await expect(readAnalyticsStore()).resolves.toMatchObject({
+      sessions: { legacy: { sessionId: "legacy", model: "legacy-model" } },
+    })
+
+    await upsertAnalyticsSession({ sessionId: "new-session", status: "completed" })
+
+    expect(await readFile(legacyPath, "utf8")).toBe(legacyRaw)
+    const persisted = JSON.parse(await readFile(getAnalyticsStorePath(), "utf8"))
+    expect(Object.keys(persisted.sessions).sort()).toEqual(["new-session"])
+  })
   it("writes delayed session analytics to the captured project", async () => {
     tempDirectory = await mkdtemp(path.join(os.tmpdir(), "bmad-analytics-project-scope-"))
     process.env.XDG_DATA_HOME = path.join(tempDirectory, "user-data")
@@ -135,21 +169,51 @@ describe("analytics persistence migration", () => {
     })
     await expect(readAnalyticsStore()).resolves.toMatchObject({ sessions: {} })
   })
-  it("backfills sessions from legacy project-local logs without moving the logs", async () => {
+  it("does not backfill legacy project analytics or logs into the OS-backed store", async () => {
     tempDirectory = await mkdtemp(path.join(os.tmpdir(), "bmad-legacy-logs-"))
     const projectRoot = path.join(tempDirectory, "project")
     process.env.XDG_DATA_HOME = path.join(tempDirectory, "user-data")
     setActiveProjectRoot(projectRoot)
 
+    const legacyAnalyticsPath = path.join(
+      projectRoot,
+      "_bmad-ui",
+      "agents",
+      "agent-sessions.json"
+    )
     const legacyLogsDir = path.join(projectRoot, "_bmad-ui", "agents", "logs")
     const legacyLogPath = path.join(legacyLogsDir, "legacy-cli-session.log")
-    const logContent = "Requests 3\nTokens ↑ 100 • ↓ 50 • 0 (cached)\n"
+    const legacyAnalyticsBytes = Buffer.from(
+      JSON.stringify({
+        costing: costing("legacy"),
+        sessions: {
+          "legacy-analytics-session": {
+            session_id: "legacy-analytics-session",
+            agent: "legacy-agent",
+            model: "legacy-model",
+            status: "completed",
+            start_date: "2024-01-01T00:00:00.000Z",
+            premium_requests: 2,
+            tokens: { input: 10, output: 5, total: 15 },
+          },
+        },
+      })
+    )
+    const legacyLogBytes = Buffer.from(
+      "Requests 3\nTokens ↑ 100 • ↓ 50 • 0 (cached)\n"
+    )
     await mkdir(legacyLogsDir, { recursive: true })
-    await writeFile(legacyLogPath, logContent)
+    await writeFile(legacyAnalyticsPath, legacyAnalyticsBytes)
+    await writeFile(legacyLogPath, legacyLogBytes)
+    await persistAnalyticsStore({ sessions: {} })
 
     await backfillAnalyticsStore()
 
-    expect((await readAnalyticsStore()).sessions["legacy-cli-session"]?.usage.totalTokens).toBe(150)
-    expect(await readFile(legacyLogPath, "utf8")).toBe(logContent)
+    const osBackedStore = JSON.parse(
+      await readFile(getAnalyticsStorePath(), "utf8")
+    ) as { sessions: Record<string, unknown> }
+    expect(osBackedStore.sessions).toEqual({})
+    expect(await readFile(legacyAnalyticsPath)).toEqual(legacyAnalyticsBytes)
+    expect(await readFile(legacyLogPath)).toEqual(legacyLogBytes)
   })
 })

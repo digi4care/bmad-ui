@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto"
 import { mkdir, writeFile } from "node:fs/promises"
 import type { IncomingMessage, ServerResponse } from "node:http"
 import path from "node:path"
@@ -134,18 +135,18 @@ export async function handleSessionRoutes(
 
         const processForSession = runningSessionProcesses.get(sessionId)
         if (!processForSession?.stdin || processForSession.stdin.destroyed) {
-          const followUpPromptPath = (session.promptPath || "").replace(
-            /\.md$/,
-            `-followup-${Date.now()}.md`
+          const followUpId = randomUUID()
+          const followUpPromptPath = path.join(
+            runtimeLogsDir,
+            `${followUpId}.prompt.md`
           )
+          const followUpLogPath = path.join(runtimeLogsDir, `${followUpId}.log`)
           const originalPrompt = await readOptionalTextFile(session.promptPath)
           const followUpContent = [
             originalPrompt ? `Previous prompt context:\n${originalPrompt}\n\n---\n` : "",
             `Follow-up instruction:\n${message}`,
           ].join("")
-          await mkdir(path.dirname(followUpPromptPath || runtimeLogsDir), {
-            recursive: true,
-          })
+          await mkdir(runtimeLogsDir, { recursive: true })
           await writeFile(followUpPromptPath, followUpContent, "utf8")
 
           const userMessage = {
@@ -157,6 +158,7 @@ export async function handleSessionRoutes(
           session.userMessages.push(userMessage)
 
           session.promptPath = followUpPromptPath
+          session.logPath = followUpLogPath
           session.command = buildAgentCommand(session.model, followUpPromptPath)
           session.status = "planned"
           session.exitCode = null

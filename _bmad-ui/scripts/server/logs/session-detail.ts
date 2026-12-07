@@ -1,9 +1,10 @@
 import { execFile } from "node:child_process";
-import { existsSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { readFile, realpath } from "node:fs/promises";
+import path from "node:path";
 import { promisify } from "node:util";
 import type { RuntimeSession } from "../runtime/index.ts";
 import { buildMode, runningSessionProcesses } from "../runtime/index.ts";
+import { getProjectPaths } from "../paths.ts";
 import type { StoryWorkflowStepSkill, WorkflowStepState } from "../sprint/index.ts";
 import type { SessionAnalyticsData } from "../analytics/index.ts";
 import { buildCleanLogContent, stripAnsi } from "./events.ts";
@@ -45,22 +46,51 @@ type BuildSessionDetailDeps = {
 	analyticsToRuntimeSession: (entry: SessionAnalyticsData) => RuntimeSession;
 };
 
-export async function readOptionalTextFile(
-	filePath: string | null,
-): Promise<string | null> {
+async function resolveAttributableSessionPath(filePath: string | null): Promise<string | null> {
+	if (!filePath || !path.isAbsolute(filePath)) {
+		return null;
+	}
+
+	let canonicalFile: string;
+	try {
+		canonicalFile = await realpath(filePath);
+	} catch {
+		return null;
+	}
+
+	const projectPaths = getProjectPaths();
+	for (const root of [projectPaths.projectDataDirectory, projectPaths.projectRoot]) {
+		try {
+			const canonicalRoot = await realpath(root);
+			const relative = path.relative(canonicalRoot, canonicalFile);
+			if (
+				relative !== "" &&
+				relative !== ".." &&
+				!relative.startsWith(`..${path.sep}`) &&
+				!path.isAbsolute(relative)
+			) {
+				return canonicalFile;
+			}
+		} catch {}
+	}
+	return null;
+}
+
+async function readTextFileAtPath(filePath: string | null): Promise<string | null> {
 	if (!filePath) {
 		return null;
 	}
-
-	if (!existsSync(filePath)) {
-		return null;
-	}
-
 	try {
 		return await readFile(filePath, "utf8");
 	} catch {
 		return null;
 	}
+}
+
+export async function readOptionalTextFile(
+	filePath: string | null,
+): Promise<string | null> {
+	return readTextFileAtPath(await resolveAttributableSessionPath(filePath));
 }
 
 export function extractGeneratedSummary(logContent: string): string | null {
@@ -154,16 +184,8 @@ export async function getCompletedSessionSummary(
 		return null;
 	}
 
-	if (!existsSync(latestLogPath)) {
-		return null;
-	}
-
-	try {
-		const logContent = await readFile(latestLogPath, "utf8");
-		return extractGeneratedSummary(logContent);
-	} catch {
-		return null;
-	}
+	const logContent = await readOptionalTextFile(latestLogPath);
+	return logContent ? extractGeneratedSummary(logContent) : null;
 }
 
 export function fallbackSummary(
@@ -239,7 +261,9 @@ export async function buildSessionDetailPayload(
 	}
 	const session = deps.analyticsToRuntimeSession(analyticsEntry);
 
-	const rawLogContent = await readOptionalTextFile(session.logPath);
+	const safeLogPath = await resolveAttributableSessionPath(session.logPath);
+	const safePromptPath = await resolveAttributableSessionPath(session.promptPath);
+	const rawLogContent = await readTextFileAtPath(safeLogPath);
 	const fallbackLog = rawLogContent
 		? stripAnsi(rawLogContent).replace(/\r/g, "")
 		: null;
@@ -248,15 +272,15 @@ export async function buildSessionDetailPayload(
 		session.userMessages || [],
 		fallbackLog,
 	);
-	const promptContent = await readOptionalTextFile(session.promptPath);
+	const promptContent = await readTextFileAtPath(safePromptPath);
 
 	return {
 		session,
 		logContent,
 		promptContent,
 		summary: logContent ? extractLastAssistantBlock(logContent) : null,
-		logExists: Boolean(session.logPath && existsSync(session.logPath)),
-		promptExists: Boolean(session.promptPath && existsSync(session.promptPath)),
+		logExists: Boolean(safeLogPath),
+		promptExists: Boolean(safePromptPath),
 		isRunning:
 			session.status === "running" || runningSessionProcesses.has(session.id),
 		canSendInput: runningSessionProcesses.has(session.id),

@@ -3,6 +3,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
 import { createProjectRegistry } from "./project-registry.ts"
+import { resolveProjectDataDirectory } from "./platform-paths.ts"
 
 const temporaryRoots: string[] = []
 
@@ -83,13 +84,24 @@ describe("project registry", () => {
 
     const registry = createProjectRegistry({ dataDir, now: createClock() })
     await registry.open(missing)
-    await registry.open(moved)
+    const originalMovedProject = await registry.open(moved)
     await rm(missing, { recursive: true })
     await rename(moved, join(root, "moved-project"))
 
     await expect(registry.activate(missing)).rejects.toThrow("no longer available")
     await expect(registry.activate(moved)).rejects.toThrow("no longer available")
-    expect(registry.getState().activeProjectId).toBe(moved)
+    const movedProjectPath = join(root, "moved-project")
+    const reopenedMovedProject = await registry.open(movedProjectPath)
+
+    expect(reopenedMovedProject).toMatchObject({
+      id: movedProjectPath,
+      path: movedProjectPath,
+    })
+    expect(reopenedMovedProject.id).not.toBe(originalMovedProject.id)
+    expect(
+      resolveProjectDataDirectory(originalMovedProject.id, { dataDir })
+    ).not.toBe(resolveProjectDataDirectory(reopenedMovedProject.id, { dataDir }))
+    expect(registry.getState().activeProjectId).toBe(movedProjectPath)
   })
 
   it("caps the recent list while retaining the active project", async () => {
