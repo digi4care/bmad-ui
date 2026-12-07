@@ -8,10 +8,18 @@ import type { ParsedEpicMarkdownRow } from "./parser"
 
 export function getStoryDependenciesFile(): string {
   const paths = getProjectPaths()
-  const directory = getActiveProjectRoot()
-    ? paths.projectDataDirectory
-    : path.join(paths.projectRoot, "_bmad-ui", "artifacts")
-  return path.join(directory, "story-dependencies.yaml")
+  const projectArtifactsFile = path.join(
+    paths.projectRoot,
+    "_bmad-ui",
+    "artifacts",
+    "story-dependencies.yaml"
+  )
+  if (!getActiveProjectRoot()) {
+    return projectArtifactsFile
+  }
+  return existsSync(projectArtifactsFile)
+    ? projectArtifactsFile
+    : path.join(paths.projectDataDirectory, "story-dependencies.yaml")
 }
 
 export const storyDependenciesFile = getStoryDependenciesFile()

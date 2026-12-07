@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs"
 import { mkdir, readFile, writeFile } from "node:fs/promises"
 import path from "node:path"
-import { getProjectDataDirectory } from "../project-context.ts"
+import { getProjectDataDirectory, getProjectRoot } from "../project-context.ts"
 
 export function getRuntimeStatePath(): string {
   return path.join(getProjectDataDirectory(), "agents", "runtime-state.json")
@@ -13,9 +13,17 @@ export function getRuntimeLogsDir(): string {
 
 export function getRuntimeStateReadPath(): string {
   const runtimeStatePath = getRuntimeStatePath()
-  return existsSync(runtimeStatePath)
-    ? runtimeStatePath
-    : path.join(getProjectDataDirectory(), "runtime-state.json")
+  if (existsSync(runtimeStatePath)) {
+    return runtimeStatePath
+  }
+  const legacyDataRootPath = path.join(
+    getProjectDataDirectory(),
+    "runtime-state.json"
+  )
+  if (existsSync(legacyDataRootPath)) {
+    return legacyDataRootPath
+  }
+  return path.join(getProjectRoot(), "_bmad-ui", "agents", "runtime-state.json")
 }
 
 export const runtimeStatePath = getRuntimeStatePath()

@@ -1,13 +1,22 @@
+import { existsSync } from "node:fs"
 import path from "node:path"
 import { getProjectPaths } from "../paths.ts"
 import { getActiveProjectRoot } from "../project-context.ts"
 
 export function getLinksFile(): string {
   const paths = getProjectPaths()
-  const directory = getActiveProjectRoot()
-    ? paths.projectDataDirectory
-    : path.join(paths.projectRoot, "_bmad-ui", "artifacts")
-  return path.join(directory, "links.yaml")
+  const projectArtifactsFile = path.join(
+    paths.projectRoot,
+    "_bmad-ui",
+    "artifacts",
+    "links.yaml"
+  )
+  if (!getActiveProjectRoot()) {
+    return projectArtifactsFile
+  }
+  return existsSync(projectArtifactsFile)
+    ? projectArtifactsFile
+    : path.join(paths.projectDataDirectory, "links.yaml")
 }
 
 export const linksFile = getLinksFile()
