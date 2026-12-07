@@ -22,7 +22,7 @@
     "check:e2e": "playwright test"
   },
   "dependencies": {
-    "@agentclientprotocol/sdk": "2.12.0",
+    "@agentclientprotocol/sdk": "2.12.1",
     "@napi-rs/keyring": "2.1.2",
     "@tanstack/react-query": "5.108.4",
     "@tanstack/react-query-devtools": "5.108.4",
