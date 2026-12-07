@@ -4,12 +4,25 @@ export type FakeAgentCapture = {
   prompt?: string
   promptReady?: boolean
   cancelReceived?: boolean
+  permissionPending?: boolean
+  permissionRequest?: {
+    sessionId: string
+    toolCall: Record<string, unknown>
+    options: Array<Record<string, unknown>>
+  }
+  permissionResponse?: {
+    outcome:
+      | { outcome: "selected"; optionId: string }
+      | { outcome: "cancelled" }
+  }
+  setModeRequests?: Array<{ sessionId: string; modeId: string }>
+  setConfigOptionRequests?: Array<{ sessionId: string; configId: string; value: string }>
   orphanPid?: number
 }
 
 export function fakeAcpAgentScript(
   capturePath: string,
-  mode: "stream" | "cancel" | "prompt-error" | "permission"
+  mode: "stream" | "cancel" | "prompt-error" | "permission" | "session-options"
 ) {
   const sdkUrl = import.meta.resolve("@agentclientprotocol/sdk")
   return `
@@ -23,6 +36,7 @@ const mode = ${JSON.stringify(mode)}
 let sessionCwd = ""
 let pendingPrompt = null
 let orphanChild = null
+let sessionConfigOptions = []
 let stopping = false
 const app = acp.agent({ name: "test-acp-session-agent" })
 const save = async (update) => {
@@ -30,11 +44,17 @@ const save = async (update) => {
   try { previous = JSON.parse(await readFile(capturePath, "utf8")) } catch {}
   await writeFile(capturePath, JSON.stringify({ ...previous, ...update }))
 }
+const appendCapture = async (field, value) => {
+  let previous = {}
+  try { previous = JSON.parse(await readFile(capturePath, "utf8")) } catch {}
+  const entries = Array.isArray(previous[field]) ? previous[field] : []
+  await writeFile(capturePath, JSON.stringify({ ...previous, [field]: [...entries, value] }))
+}
 app.onRequest(acp.methods.agent.initialize, () => ({
   protocolVersion: acp.PROTOCOL_VERSION,
   agentCapabilities: { loadSession: false },
 }))
-app.onRequest(acp.methods.agent.session.new, async ({ params }) => {
+app.onRequest(acp.methods.agent.session.new, async ({ params, client }) => {
   sessionCwd = params.cwd
   if (mode === "cancel") {
     orphanChild = spawn(process.execPath, ["--input-type=module", "-e", "setInterval(() => {}, 1000)"], {
@@ -42,8 +62,71 @@ app.onRequest(acp.methods.agent.session.new, async ({ params }) => {
     })
     orphanChild.once("close", () => { if (stopping) process.exit(0) })
   }
+  const sessionId = "test-acp-session"
   await save({ cwd: sessionCwd, pid: process.pid, orphanPid: orphanChild?.pid })
-  return { sessionId: "test-acp-session" }
+  if (mode !== "session-options") return { sessionId }
+
+  const modes = {
+    availableModes: [
+      { id: "balanced", name: "Balanced" },
+      { id: "fast", name: "Fast" },
+    ],
+    currentModeId: "balanced",
+  }
+  const configOptions = [
+    {
+      id: "model",
+      name: "Model",
+      category: "model",
+      type: "select",
+      currentValue: "model-a",
+      options: [
+        { name: "Model A", value: "model-a" },
+        { name: "Model B", value: "model-b" },
+      ],
+    },
+    {
+      id: "reasoning-effort",
+      name: "Reasoning effort",
+      category: "thought_level",
+      type: "select",
+      currentValue: "medium",
+      options: [
+        { name: "Low", value: "low" },
+        { name: "Medium", value: "medium" },
+        { name: "High", value: "high" },
+      ],
+    },
+  ]
+  const availableCommands = [{ name: "review", description: "Review the current changes" }]
+  sessionConfigOptions = configOptions
+  setImmediate(() => {
+    void client.notify(acp.methods.client.session.update, {
+      sessionId,
+      update: { sessionUpdate: "available_commands_update", availableCommands },
+    })
+  })
+  return { sessionId, modes, configOptions }
+})
+app.onRequest(acp.methods.agent.session.setMode, async ({ params, client }) => {
+  await appendCapture("setModeRequests", params)
+  await client.notify(acp.methods.client.session.update, {
+    sessionId: params.sessionId,
+    update: { sessionUpdate: "current_mode_update", currentModeId: params.modeId },
+  })
+  return {}
+})
+app.onRequest(acp.methods.agent.session.setConfigOption, async ({ params, client }) => {
+  await appendCapture("setConfigOptionRequests", params)
+  const updatedOptions = sessionConfigOptions.map((option) =>
+    option.id === params.configId ? { ...option, currentValue: params.value } : option
+  )
+  sessionConfigOptions = updatedOptions
+  await client.notify(acp.methods.client.session.update, {
+    sessionId: params.sessionId,
+    update: { sessionUpdate: "config_option_update", configOptions: updatedOptions },
+  })
+  return { configOptions: updatedOptions }
 })
 app.onRequest(acp.methods.agent.session.prompt, async ({ params, client }) => {
   const prompt = params.prompt

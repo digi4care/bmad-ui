@@ -3,6 +3,24 @@ import { apiUrl } from "./mode"
 
 export type AcpSessionStatus = "starting" | "active" | "stopping" | "closed" | "failed"
 
+export type AcpSessionModes = {
+  availableModes: Array<{ id: string; name: string }>
+  currentModeId: string
+}
+
+export type AcpConfigSelectOption = { name: string; value: string | number | boolean }
+export type AcpConfigSelectGroup = { name: string; options: AcpConfigSelectOption[] }
+export type AcpConfigOption = {
+  id: string
+  name: string
+  category?: string | null
+  type: string
+  currentValue: unknown
+  options?: Array<AcpConfigSelectOption | AcpConfigSelectGroup>
+}
+
+export type AcpAvailableCommand = { name: string; description?: string }
+
 export type AcpSessionState = {
   id: string
   harnessId: string
@@ -14,6 +32,9 @@ export type AcpSessionState = {
   agentSessionId: string | null
   lastError: string | null
   stderrLogPath: string
+  modes?: AcpSessionModes | null
+  configOptions?: AcpConfigOption[] | null
+  availableCommands?: AcpAvailableCommand[] | null
 }
 
 export type AcpSessionEvent = { seq: number; type: string } & Record<string, unknown>

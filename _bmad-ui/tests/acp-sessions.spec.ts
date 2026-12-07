@@ -15,6 +15,18 @@ type AcpSession = {
   agentSessionId: string | null
   lastError: string | null
   stderrLogPath: string
+  modes?: {
+    availableModes: Array<{ id: string; name: string }>
+    currentModeId: string
+  }
+  configOptions?: Array<{
+    id: string
+    name: string
+    category: string
+    type: "select"
+    currentValue: string
+    options: Array<{ value: string; name: string }>
+  }>
 }
 type AcpEvent = { seq: number; type: string; [key: string]: unknown }
 type MockEventSource = {
@@ -37,6 +49,8 @@ type ApiOptions = {
   onCancel?: (route: Route) => Promise<void>
   onWorkflow?: (route: Route) => Promise<void>
   onPermission?: (route: Route) => Promise<void>
+  onMode?: (route: Route) => Promise<void>
+  onConfigOption?: (route: Route) => Promise<void>
 }
 
 const OWNER_PROJECT: ProjectRecord = {
@@ -169,6 +183,16 @@ async function mockGlobalApis(page: Page, options: ApiOptions = {}): Promise<voi
         return
       }
       await route.fulfill({ status: 404, json: { error: "ACP session not found" } })
+      return
+    }
+    if (pathname.endsWith("/mode")) {
+      if (options.onMode) return options.onMode(route)
+      await route.fulfill({ status: 202, json: { accepted: true } })
+      return
+    }
+    if (pathname.endsWith("/config-option")) {
+      if (options.onConfigOption) return options.onConfigOption(route)
+      await route.fulfill({ status: 202, json: { accepted: true } })
       return
     }
     if (pathname.endsWith("/prompt")) {
@@ -717,4 +741,193 @@ test("ACP tool calls expand with status and permission requests post the selecte
   await expect(page.getByText("release-9")).toBeVisible()
   await expect(page.getByText("Permission denied by user")).toBeVisible()
   await expect(page.getByRole("alert")).toContainText("AGENT_ERROR_MARKER")
+})
+test("ACP session exposes only advertised model, mode, and effort options and live agent commands", async ({ page }) => {
+  const advertisedSnapshot: AcpSession = {
+    ...SESSION_SNAPSHOT,
+    modes: {
+      availableModes: [
+        { id: "mode-ask-exact", name: "Ask" },
+        { id: "mode-plan-exact", name: "Plan" },
+      ],
+      currentModeId: "mode-ask-exact",
+    },
+    configOptions: [
+      {
+        id: "model-config-exact",
+        name: "Model",
+        category: "model",
+        type: "select",
+        currentValue: "model-balanced",
+        options: [
+          { value: "model-balanced", name: "Balanced" },
+          { value: "model-fast", name: "Fast" },
+        ],
+      },
+      {
+        id: "thought-level-config-exact",
+        name: "Reasoning effort",
+        category: "thought_level",
+        type: "select",
+        currentValue: "medium",
+        options: [
+          { value: "low", name: "Low" },
+          { value: "medium", name: "Medium" },
+          { value: "high", name: "High" },
+        ],
+      },
+      {
+        id: "context-config-unrelated",
+        name: "Context window",
+        category: "model_config",
+        type: "select",
+        currentValue: "large",
+        options: [
+          { value: "small", name: "Small" },
+          { value: "large", name: "Large" },
+        ],
+      },
+    ],
+  }
+  const postedOptions: Array<{ method: string; pathname: string; payload: unknown }> = []
+  const captureOptionPost = async (route: Route) => {
+    const request = route.request()
+    postedOptions.push({
+      method: request.method(),
+      pathname: new URL(request.url()).pathname,
+      payload: request.postDataJSON(),
+    })
+    await route.fulfill({ status: 202, json: { accepted: true } })
+  }
+
+  await installEventSourceMock(page)
+  await mockGlobalApis(page, {
+    snapshot: advertisedSnapshot,
+    onMode: captureOptionPost,
+    onConfigOption: captureOptionPost,
+  })
+  await page.goto(`/session/${SESSION_ID}`)
+
+  const model = page.getByLabel("Model")
+  const mode = page.getByLabel("Mode", { exact: true })
+  const effort = page.getByLabel("Reasoning effort")
+  await expect(model).toBeVisible()
+  await expect(mode).toBeVisible()
+  await expect(effort).toBeVisible()
+  await expect(model.locator("option")).toHaveText(["Balanced", "Fast"])
+  await expect(mode.locator("option")).toHaveText(["Ask", "Plan"])
+  await expect(effort.locator("option")).toHaveText(["Low", "Medium", "High"])
+  await expect(model).toHaveValue("model-balanced")
+  await expect(mode).toHaveValue("mode-ask-exact")
+  await expect(effort).toHaveValue("medium")
+  await expect(page.getByRole("combobox")).toHaveCount(3)
+  await expect(page.getByLabel("Context window")).toHaveCount(0)
+  await expect(page.getByText(/private reasoning/i)).toHaveCount(0)
+
+  await model.selectOption("model-fast")
+  await mode.selectOption("mode-plan-exact")
+  await effort.selectOption("high")
+  await expect.poll(() => postedOptions).toHaveLength(3)
+  expect(postedOptions).toEqual([
+    {
+      method: "POST",
+      pathname: `/api/acp/sessions/${SESSION_ID}/config-option`,
+      payload: { configId: "model-config-exact", value: "model-fast" },
+    },
+    {
+      method: "POST",
+      pathname: `/api/acp/sessions/${SESSION_ID}/mode`,
+      payload: { modeId: "mode-plan-exact" },
+    },
+    {
+      method: "POST",
+      pathname: `/api/acp/sessions/${SESSION_ID}/config-option`,
+      payload: { configId: "thought-level-config-exact", value: "high" },
+    },
+  ])
+
+  await emitEvents(page, [
+    { seq: 0, type: "session_status", status: "active" },
+    { seq: 1, type: "current_mode_update", currentModeId: "mode-ask-exact" },
+    {
+      seq: 2,
+      type: "config_option_update",
+      configOptions: [
+        {
+          id: "model-config-exact",
+          name: "Model",
+          category: "model",
+          type: "select",
+          currentValue: "model-balanced",
+          options: [
+            { value: "model-balanced", name: "Balanced" },
+            { value: "model-fast", name: "Fast" },
+          ],
+        },
+        {
+          id: "thought-level-config-exact",
+          name: "Reasoning effort",
+          category: "thought_level",
+          type: "select",
+          currentValue: "low",
+          options: [
+            { value: "low", name: "Low" },
+            { value: "medium", name: "Medium" },
+            { value: "high", name: "High" },
+          ],
+        },
+        {
+          id: "context-config-unrelated",
+          name: "Context window",
+          category: "model_config",
+          type: "select",
+          currentValue: "large",
+          options: [
+            { value: "small", name: "Small" },
+            { value: "large", name: "Large" },
+          ],
+        },
+      ],
+    },
+  ])
+  await expect(model).toHaveValue("model-balanced")
+  await expect(mode).toHaveValue("mode-ask-exact")
+  await expect(effort).toHaveValue("low")
+
+  const composer = page.getByPlaceholder(/Send a prompt/)
+  const commandSuggestions = page.locator('[role="listbox"]')
+  await composer.fill("/rev")
+  await emitEvents(page, [
+    {
+      seq: 3,
+      type: "available_commands_update",
+      availableCommands: [
+        { name: "review", description: "Review the current changes" },
+        { name: "explain", description: "Explain the current code" },
+      ],
+    },
+  ])
+  await expect(commandSuggestions).toBeVisible()
+  await expect(commandSuggestions.getByRole("option")).toHaveCount(1)
+  await expect(commandSuggestions.getByRole("option", { name: /^\/review\b/i })).toBeVisible()
+  await expect(commandSuggestions.getByRole("option", { name: /^\/explain\b/i })).toHaveCount(0)
+  await expect(commandSuggestions.getByRole("option", { name: /BMAD|create-prd/i })).toHaveCount(0)
+  await expect(page.getByText(/BMAD skills/i)).toHaveCount(0)
+
+  await emitEvents(page, [
+    {
+      seq: 4,
+      type: "available_commands_update",
+      availableCommands: [{ name: "ship", description: "Ship the current change" }],
+    },
+  ])
+  await expect(commandSuggestions.getByRole("option")).toHaveCount(0)
+  await expect(commandSuggestions.getByRole("option", { name: /^\/review\b/i })).toHaveCount(0)
+  await composer.fill("/")
+  await expect(commandSuggestions).toBeVisible()
+  await expect(commandSuggestions.getByRole("option")).toHaveCount(1)
+  const shipCommand = commandSuggestions.getByRole("option", { name: /^\/ship\b/i })
+  await expect(shipCommand).toBeVisible()
+  await shipCommand.click()
+  await expect(composer).toHaveValue(/^\/ship\s?$/)
 })

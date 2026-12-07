@@ -19,7 +19,7 @@ const temporaryRoots: string[] = []
 let server: ReturnType<typeof createServer> | null = null
 
 async function createFixture(
-  mode: "stream" | "cancel" | "prompt-error" | "permission",
+  mode: "stream" | "cancel" | "prompt-error" | "permission" | "session-options",
   initialSessionManager: AcpSessionManager = acpSessionManager
 ) {
   const root = await mkdtemp(path.join(tmpdir(), "bmad-ui-acp-session-"))
@@ -132,6 +132,8 @@ type FakeAgentCapture = {
       | { outcome: "selected"; optionId: string }
       | { outcome: "cancelled" }
   }
+  setModeRequests?: Array<{ sessionId: string; modeId: string }>
+  setConfigOptionRequests?: Array<{ sessionId: string; configId: string; value: string }>
   orphanPid?: number
 }
 
@@ -227,6 +229,205 @@ afterEach(async () => {
 
 
 describe("ACP session API", () => {
+  it("exposes advertised session options and forwards only supported choices", async () => {
+    const fixture = await createFixture("session-options")
+    const sessionId = await startSession(fixture.origin, fixture.harness.id)
+    const sessionUrl = `${fixture.origin}/api/acp/sessions/${encodeURIComponent(sessionId)}`
+
+    const snapshotResponse = await fetch(sessionUrl)
+    expect(snapshotResponse.status).toBe(200)
+    const snapshot = (await snapshotResponse.json()) as {
+      session: Record<string, unknown>
+    }
+    expect(snapshot.session.modes).toEqual({
+      availableModes: [
+        { id: "balanced", name: "Balanced" },
+        { id: "fast", name: "Fast" },
+      ],
+      currentModeId: "balanced",
+    })
+    expect(snapshot.session.configOptions).toEqual([
+      {
+        id: "model",
+        name: "Model",
+        category: "model",
+        type: "select",
+        currentValue: "model-a",
+        options: [
+          { name: "Model A", value: "model-a" },
+          { name: "Model B", value: "model-b" },
+        ],
+      },
+      {
+        id: "reasoning-effort",
+        name: "Reasoning effort",
+        category: "thought_level",
+        type: "select",
+        currentValue: "medium",
+        options: [
+          { name: "Low", value: "low" },
+          { name: "Medium", value: "medium" },
+          { name: "High", value: "high" },
+        ],
+      },
+    ])
+
+    const eventsResponse = await fetch(`${sessionUrl}/events`)
+    const reader = eventsResponse.body?.getReader()
+    try {
+      expect(eventsResponse.status).toBe(200)
+      if (!reader) throw new Error("ACP event stream did not have a response body")
+      const nextEvent = createEventReader(reader)
+      const events = [
+        await nextEventWithin(nextEvent),
+        await nextEventWithin(nextEvent),
+      ]
+      expect(events).toEqual([
+        { seq: 0, type: "session_status", status: "active" },
+        {
+          seq: 1,
+          type: "available_commands_update",
+          availableCommands: [
+            { name: "review", description: "Review the current changes" },
+          ],
+        },
+      ])
+
+      const unsupportedModeResponse = await fetch(`${sessionUrl}/mode`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ modeId: "unadvertised-mode" }),
+      })
+      expect(unsupportedModeResponse.status).toBe(400)
+      const unsupportedOptionResponse = await fetch(`${sessionUrl}/config-option`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ configId: "unadvertised-option", value: "private" }),
+      })
+      expect(unsupportedOptionResponse.status).toBe(400)
+      const unsupportedValueResponse = await fetch(`${sessionUrl}/config-option`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ configId: "model", value: "model-c" }),
+      })
+      expect(unsupportedValueResponse.status).toBe(400)
+      const rejectedCapture = await readCapture(fixture.capturePath)
+      expect(rejectedCapture.setModeRequests ?? []).toEqual([])
+      expect(rejectedCapture.setConfigOptionRequests ?? []).toEqual([])
+
+      const modeResponse = await fetch(`${sessionUrl}/mode`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ modeId: "fast" }),
+      })
+      expect(modeResponse.status).toBe(202)
+      const modelResponse = await fetch(`${sessionUrl}/config-option`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ configId: "model", value: "model-b" }),
+      })
+      expect(modelResponse.status).toBe(202)
+      const effortResponse = await fetch(`${sessionUrl}/config-option`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ configId: "reasoning-effort", value: "high" }),
+      })
+      expect(effortResponse.status).toBe(202)
+
+      const optionEvents = [
+        await nextEventWithin(nextEvent),
+        await nextEventWithin(nextEvent),
+        await nextEventWithin(nextEvent),
+      ]
+      expect(optionEvents).toEqual([
+        { seq: 2, type: "current_mode_update", currentModeId: "fast" },
+        {
+          seq: 3,
+          type: "config_option_update",
+          configOptions: [
+            {
+              id: "model",
+              name: "Model",
+              category: "model",
+              type: "select",
+              currentValue: "model-b",
+              options: [
+                { name: "Model A", value: "model-a" },
+                { name: "Model B", value: "model-b" },
+              ],
+            },
+            {
+              id: "reasoning-effort",
+              name: "Reasoning effort",
+              category: "thought_level",
+              type: "select",
+              currentValue: "medium",
+              options: [
+                { name: "Low", value: "low" },
+                { name: "Medium", value: "medium" },
+                { name: "High", value: "high" },
+              ],
+            },
+          ],
+        },
+        {
+          seq: 4,
+          type: "config_option_update",
+          configOptions: [
+            {
+              id: "model",
+              name: "Model",
+              category: "model",
+              type: "select",
+              currentValue: "model-b",
+              options: [
+                { name: "Model A", value: "model-a" },
+                { name: "Model B", value: "model-b" },
+              ],
+            },
+            {
+              id: "reasoning-effort",
+              name: "Reasoning effort",
+              category: "thought_level",
+              type: "select",
+              currentValue: "high",
+              options: [
+                { name: "Low", value: "low" },
+                { name: "Medium", value: "medium" },
+                { name: "High", value: "high" },
+              ],
+            },
+          ],
+        },
+      ])
+
+      const capture = await waitForCapture(
+        fixture.capturePath,
+        (value) =>
+          value.setModeRequests?.length === 1 &&
+          value.setConfigOptionRequests?.length === 2
+      )
+      expect(capture.setModeRequests).toEqual([
+        { sessionId: "test-acp-session", modeId: "fast" },
+      ])
+      expect(capture.setConfigOptionRequests).toEqual([
+        {
+          sessionId: "test-acp-session",
+          configId: "model",
+          value: "model-b",
+        },
+        {
+          sessionId: "test-acp-session",
+          configId: "reasoning-effort",
+          value: "high",
+        },
+      ])
+    } finally {
+      await reader?.cancel().catch(() => undefined)
+    }
+  }, 10_000)
+
+
   it("streams typed output and preserves the owner and process across disconnect and project switch", async () => {
     const fixture = await createFixture("stream")
     const sessionId = await startSession(fixture.origin, fixture.harness.id)
