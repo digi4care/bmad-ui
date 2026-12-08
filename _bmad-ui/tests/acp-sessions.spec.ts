@@ -254,7 +254,7 @@ function sessionEvents(): AcpEvent[] {
   ]
 }
 
-test("New Chat loads only enabled ACP harnesses and starts in the selected project", async ({ page }) => {
+test("New Chat loads only enabled ACP harnesses and starts in the selected project @global-app", async ({ page }) => {
   await installEventSourceMock(page)
   const harnessesGate = Promise.withResolvers<void>()
   const startGate = Promise.withResolvers<void>()
@@ -320,7 +320,7 @@ test("New Chat loads only enabled ACP harnesses and starts in the selected proje
   expect(startBody).toEqual({ harnessId: HARNESS_B.id })
 })
 
-test("Harness request failures retry into the no-enabled-harness state", async ({ page }) => {
+test("Harness request failures retry into the no-enabled-harness state @global-app", async ({ page }) => {
   let shouldFailHarnessRequest = true
   await mockGlobalApis(page, {
     shouldFailHarnessRequest: () => shouldFailHarnessRequest,
@@ -342,8 +342,7 @@ test("Harness request failures retry into the no-enabled-harness state", async (
   await expect(dialog.getByLabel("Skill")).toBeEnabled()
   await expect(dialog.getByRole("button", { name: "Run" })).toBeEnabled()
 })
-
-test("Start failures retain the selected harness and show an inline actionable error", async ({ page }) => {
+test("Start failures retain the selected harness and show an inline actionable error @global-app", async ({ page }) => {
   await installEventSourceMock(page)
   let starts = 0
   await mockGlobalApis(page, {
@@ -485,7 +484,7 @@ test("ACP chat shows the session creation time in its header", async ({ page }) 
 })
 
 
-test("ACP session view identifies the owning project by name", async ({ page }) => {
+test("ACP session view identifies the owning project by name @global-app", async ({ page }) => {
   await installEventSourceMock(page)
   await mockGlobalApis(page, { snapshot: SESSION_SNAPSHOT })
   await page.goto(`/session/${SESSION_ID}`)
@@ -494,14 +493,14 @@ test("ACP session view identifies the owning project by name", async ({ page }) 
   await expect(ownerHeader).toHaveAttribute("title", OWNER_PROJECT.path)
 })
 
-test("ACP view explains that prompts remain bound to the owning project", async ({ page }) => {
+test("ACP view explains that prompts remain bound to the owning project @global-app", async ({ page }) => {
   await installEventSourceMock(page)
   await mockGlobalApis(page, { snapshot: SESSION_SNAPSHOT })
   await page.goto(`/session/${SESSION_ID}`)
   await expect(page.getByText(/Prompts still run in the owning project/i)).toBeVisible()
 })
 
-test("Project switching keeps the ACP session link and reopens the original owner", async ({ page }) => {
+test("Project switching keeps the ACP session link and reopens the original owner @global-app", async ({ page }) => {
   await installEventSourceMock(page)
   let projects = DEFAULT_PROJECTS
   const sessions = [
