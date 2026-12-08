@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query"
-import { createRoute } from "@tanstack/react-router"
-import { useState } from "react"
+import { Link, createRoute } from "@tanstack/react-router"
+import { useEffect, useState } from "react"
 import { apiFetch, ensureBrowserSession } from "../lib/api"
 import { apiUrl, IS_GLOBAL_APP, IS_LOCAL_MODE } from "../lib/mode"
 import { rootRoute } from "./__root"
@@ -40,8 +40,9 @@ type EnvironmentRow = {
   storage: SecretStorage | null
   remove: boolean
 }
-type ProjectState = { activeProject: { name: string } | null }
-type CheckDisplay = { ok: boolean; message: string }
+type ProjectState = {
+  activeProject: { id: string; name: string; path: string } | null
+}
 
 let nextEnvironmentRowId = 0
 
@@ -109,8 +110,38 @@ function SettingsPage() {
   const [checkingId, setCheckingId] = useState<string | null>(null)
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null)
   const [operationError, setOperationError] = useState<string | null>(null)
+  const [gitSaving, setGitSaving] = useState(false)
+  const [gitEnabled, setGitEnabled] = useState(false)
+  const [gitNotice, setGitNotice] = useState<string | null>(null)
+  const [gitError, setGitError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
-  const [checks, setChecks] = useState<Record<string, CheckDisplay>>({})
+  const [checks, setChecks] = useState<Record<string, { ok: boolean; message: string }>>({})
+  const [confirmEnable, setConfirmEnable] = useState(false)
+  async function saveGitAutomation(enabled: boolean) {
+    setGitSaving(true)
+    setGitError(null)
+    setGitNotice(null)
+    try {
+      const response = await fetch("/api/project/git-automation", {
+        method: "PUT",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enabled }),
+      })
+      if (!response.ok) throw new Error(await responseError(response))
+      const payload = (await response.json()) as { enabled: boolean; message?: string }
+      setGitEnabled(payload.enabled)
+      if (activeProject) {
+        queryClient.setQueryData(["git-automation", activeProject.id], { enabled: payload.enabled })
+      }
+      setGitNotice(payload.message ?? (payload.enabled ? "Git automation enabled for this project." : "Git automation turned off for this project."))
+      setConfirmEnable(false)
+    } catch {
+      setGitError("Could not save project Git automation setting.")
+    } finally {
+      setGitSaving(false)
+    }
+  }
 
   const harnessesQuery = useQuery<HarnessSummary[]>({
     queryKey: ["harnesses"],
@@ -133,11 +164,23 @@ function SettingsPage() {
       if (!response.ok) throw new Error(await responseError(response))
       return (await response.json()) as ProjectState
     },
-    enabled: IS_GLOBAL_APP,
   })
+  const activeProject = projectQuery.data?.activeProject ?? null
+  const gitAutomationQuery = useQuery({
+    queryKey: ["git-automation", activeProject?.id],
+    queryFn: async () => {
+      const response = await fetch("/api/project/git-automation", { credentials: "same-origin" })
+      if (!response.ok) throw new Error(await responseError(response))
+      return (await response.json()) as { enabled: boolean }
+    },
+    enabled: Boolean(activeProject),
+  })
+  useEffect(() => {
+    if (gitAutomationQuery.data && !gitSaving) setGitEnabled(gitAutomationQuery.data.enabled)
+  }, [gitAutomationQuery.data, gitSaving])
 
   const harnesses = harnessesQuery.data ?? []
-  const canCheck = !IS_GLOBAL_APP || Boolean(projectQuery.data?.activeProject)
+  const canCheck = !IS_GLOBAL_APP || Boolean(activeProject)
 
   const updateForm = (update: Partial<HarnessForm>) => {
     setForm((current) => (current ? { ...current, ...update } : current))
@@ -688,6 +731,62 @@ function SettingsPage() {
             </div>
           </form>
         ) : null}
+      </section>
+      <section className="panel reveal">
+        <header>
+          <h2>Project Git automation</h2>
+          {activeProject ? (
+            <p className="subtitle">
+              Applies only to this project: {activeProject.name} ({activeProject.path})
+            </p>
+          ) : null}
+        </header>
+        {activeProject ? (
+          <>
+            <label>
+              <input
+                checked={gitEnabled}
+                disabled={gitSaving}
+                onChange={(event) => {
+                  const next = event.target.checked
+                  if (next) setConfirmEnable(true)
+                  else void saveGitAutomation(false)
+                }}
+                type="checkbox"
+              />
+              Enable Git/worktree automation after successful runs
+            </label>
+            <p className="harness-help">
+              Off by default for every project. When off, BMAD does not check out branches, fetch, pull, merge, push, or remove worktrees.
+            </p>
+            <p className="harness-help">
+              BMAD artifact generation and workflow/story status updates are not controlled by this setting.
+            </p>
+            {confirmEnable ? (
+              <div className="harness-delete-confirm">
+                <span>
+                  Enabling Git automation allows merging session branches into the main branch and
+                  pushing. Continue?
+                </span>
+                <button className="cta" disabled={gitSaving} onClick={() => void saveGitAutomation(true)} type="button">
+                  {gitSaving ? "Saving…" : "Confirm enable"}
+                </button>
+                <button className="ghost" disabled={gitSaving} onClick={() => setConfirmEnable(false)} type="button">
+                  Cancel
+                </button>
+              </div>
+            ) : null}
+            {gitNotice ? <p role="status">{gitNotice}</p> : null}
+            {gitError ? <p role="alert">{gitError}</p> : null}
+          </>
+        ) : (
+          <>
+            <p className="harness-help">Open a project to configure Git automation.</p>
+            <Link className="ghost" to="/">
+              Choose a project
+            </Link>
+          </>
+        )}
       </section>
     </main>
   )

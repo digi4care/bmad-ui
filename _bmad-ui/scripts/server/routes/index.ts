@@ -7,6 +7,7 @@ import type { ProjectRegistry } from "../project-registry.ts"
 import { BrowserSessionCapacityError, type ServiceSecurity } from "../service-security.ts"
 import { handleAnalyticsRoutes } from "./analytics.ts"
 import { handleAcpSessionRoutes } from "./acp-sessions.ts"
+import { handleGitAutomationRoutes } from "./git-automation.ts"
 import { handleDocsRoutes } from "./docs.ts"
 import { handleEpicsRoutes } from "./epics.ts"
 import {
@@ -88,12 +89,13 @@ export async function handleApiRequest(
     return true
   }
   if (await handleOverviewRoutes(requestUrl, req, res)) return true
-  if (await handleSessionRoutes(requestUrl, req, res)) return true
-  if (await handleOrchestratorRoutes(requestUrl, req, res)) return true
+  if (await handleSessionRoutes(requestUrl, req, res, harnessRegistry ?? defaultHarnessRegistry)) return true
+  if (await handleOrchestratorRoutes(requestUrl, req, res, harnessRegistry ?? defaultHarnessRegistry)) return true
   if (await handleStoriesRoutes(requestUrl, req, res)) return true
   if (await handleEpicsRoutes(requestUrl, req, res)) return true
   if (await handleAnalyticsRoutes(requestUrl, req, res)) return true
-  if (await handleWorkflowRoutes(requestUrl, req, res)) return true
+  if (await handleWorkflowRoutes(requestUrl, req, res, harnessRegistry ?? defaultHarnessRegistry)) return true
+  if (await handleGitAutomationRoutes(requestUrl, req, res)) return true
   if (await handleDocsRoutes(requestUrl, req, res)) return true
   if (await handleLinksRoutes(requestUrl, req, res)) return true
   if (await handleNotesRoutes(requestUrl, req, res)) return true

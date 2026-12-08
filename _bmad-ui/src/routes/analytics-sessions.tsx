@@ -21,7 +21,7 @@ function AnalyticsSessionsPage() {
     return <QueryErrorState message={error || "Failed to load analytics"} />
   }
 
-  const maxSessionTotal = Math.max(...data.sessions.map((s) => s.usage.totalTokens), 1)
+  const maxSessionTotal = Math.max(...data.sessions.map((s) => s.usage?.totalTokens ?? 0), 1)
 
   return (
     <main className="screen">
@@ -66,8 +66,8 @@ function AnalyticsSessionsPage() {
                   <td>
                     <StatusBadge status={session.status} />
                   </td>
-                  <td className="num-col">{formatNumber(session.usage.requests, 2)}</td>
-                  <td className="num-col bold">{formatNumber(session.usage.totalTokens)}</td>
+                  <td className="num-col">{session.usage ? formatNumber(session.usage.requests, 2) : "Unavailable"}</td>
+                  <td className="num-col bold">{session.usage ? formatNumber(session.usage.totalTokens) : "Unavailable"}</td>
                   <td className="num-col">
                     <UsageCell usage={session.usage} />
                   </td>

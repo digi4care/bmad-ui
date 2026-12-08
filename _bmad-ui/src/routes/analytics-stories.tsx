@@ -20,7 +20,7 @@ function AnalyticsStoriesPage() {
     return <QueryErrorState message={error || "Failed to load analytics"} />
   }
 
-  const maxStoryTotal = Math.max(...data.stories.map((s) => s.usage.totalTokens), 1)
+  const maxStoryTotal = Math.max(...data.stories.map((s) => s.usage?.totalTokens ?? 0), 1)
 
   return (
     <main className="screen">
@@ -56,8 +56,8 @@ function AnalyticsStoriesPage() {
                   <td>
                     <span className="mono muted">{story.epicId ?? "—"}</span>
                   </td>
-                  <td className="num-col">{formatNumber(story.usage.requests, 2)}</td>
-                  <td className="num-col bold">{formatNumber(story.usage.totalTokens)}</td>
+                  <td className="num-col">{story.usage ? formatNumber(story.usage.requests, 2) : "Unavailable"}</td>
+                  <td className="num-col bold">{story.usage ? formatNumber(story.usage.totalTokens) : "Unavailable"}</td>
                   <td className="num-col">
                     <UsageCell usage={story.usage} />
                   </td>

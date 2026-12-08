@@ -1,31 +1,24 @@
-import { spawn } from "node:child_process"
 import { mkdir, writeFile } from "node:fs/promises"
 import type { IncomingMessage, ServerResponse } from "node:http"
 import path from "node:path"
-import process from "node:process"
 import { z } from "zod"
 import {
-  DEFAULT_STAGE_MODELS,
   getEpicIdFromStoryId,
   upsertAnalyticsSession,
-  zeroUsage,
 } from "../analytics/index.ts"
 import { getProjectPaths } from "../paths.ts"
 import {
-  assertChildLaunchAdmissionOpen,
-  buildAgentCommand,
   createRuntimeSession,
   ensureRunningProcessStateIsFresh,
   incrementSessionIdCounter,
   runningProcess,
-  runningProcessCanAcceptInput,
-  runningProcessKind,
   setRunningProcess,
   setRunningProcessCanAcceptInput,
   setRunningProcessKind,
 } from "../runtime/index.ts"
 import { withProjectTransition } from "../project-registry.ts"
 import { parseJsonBody } from "./utils.ts"
+import * as bridge from "../acp-workflow-bridge.ts"
 
 const ORCHESTRATOR_INPUT_PATH_REGEX = /^\/api\/orchestrator\/input$/
 
@@ -38,12 +31,14 @@ const orchestratorRunSchema = z.object({
   autoResolve: z.boolean().optional(),
   stage: z.string().optional(),
   epicNumber: z.number().optional(),
+  harnessId: z.string().optional(),
 })
 
 export async function handleOrchestratorRoutes(
   requestUrl: URL,
   req: IncomingMessage,
-  res: ServerResponse
+  res: ServerResponse,
+  registry?: { list(): Promise<unknown[]>; getRuntimeConfig(id: string): Promise<any> }
 ): Promise<boolean> {
   if (requestUrl.pathname === "/api/orchestrator/run" && req.method === "POST") {
     const { projectRoot } = getProjectPaths()
@@ -55,33 +50,59 @@ export async function handleOrchestratorRoutes(
       return true
     }
 
-    assertChildLaunchAdmissionOpen()
-    const orchestratorProcess = spawn("pnpm", ["bmad:orchestrate", "--"], {
-      cwd: projectRoot,
-      detached: process.platform !== "win32",
-      shell: true,
-      env: process.env,
-      stdio: ["pipe", "ignore", "ignore"],
-    })
-    setRunningProcess(orchestratorProcess)
-    setRunningProcessCanAcceptInput(false)
-    setRunningProcessKind("orchestrator")
+    let body: z.infer<typeof orchestratorRunSchema>
+    try {
+      const rawBody = await parseJsonBody<unknown>(req)
+      body = orchestratorRunSchema.parse(rawBody)
+    } catch (orchestratorRunError) {
+      res.writeHead(400, { "Content-Type": "application/json" })
+      res.end(JSON.stringify({ error: String(orchestratorRunError) }))
+      return true
+    }
+    const skill = body.skill?.trim()
+    const prompt = body.prompt?.trim()
+    if (!skill && !prompt) {
+      res.writeHead(400, { "Content-Type": "application/json" })
+      res.end(JSON.stringify({ error: "skill or prompt is required" }))
+      return true
+    }
 
-    orchestratorProcess.on("close", () => {
-      setRunningProcess(null)
-      setRunningProcessCanAcceptInput(false)
-      setRunningProcessKind(null)
-    })
+    if (!registry) {
+      res.writeHead(400, { "Content-Type": "application/json" })
+      res.end(JSON.stringify({ error: "ACP harness registry unavailable" }))
+      return true
+    }
+    // resolve harness
+    let harness: any
+    try {
+      if (body.harnessId) {
+        harness = await (registry as any).getRuntimeConfig(body.harnessId)
+      } else {
+        const list = registry ? await registry.list() : []
+        const enabled = (list as any[]).find((h: any) => h?.enabled)
+        if (!enabled) throw new Error("No enabled ACP harness")
+        harness = await (registry as any).getRuntimeConfig(enabled.id)
+      }
+    } catch (harnessError) {
+      res.writeHead(400, { "Content-Type": "application/json" })
+      res.end(JSON.stringify({ error: String(harnessError) }))
+      return true
+    }
 
-    orchestratorProcess.on("error", () => {
-      setRunningProcess(null)
-      setRunningProcessCanAcceptInput(false)
-      setRunningProcessKind(null)
-    })
-
-    res.writeHead(202, { "Content-Type": "application/json" })
-    res.end(JSON.stringify({ status: "planned" }))
-    return true
+    try {
+      const { acpSessionManager } = await import("../acp-session-manager.ts")
+      const session = await acpSessionManager.start(harness, projectRoot)
+      const message = prompt || (skill ? `/${skill}` : "")
+      acpSessionManager.enqueuePrompt(session.id, message)
+      bridge.setRunningOrchestratorAcpSessionId(session.id)
+      res.writeHead(202, { "Content-Type": "application/json" })
+      res.end(JSON.stringify({ status: "planned", sessionId: session.id }))
+      return true
+    } catch (dispatchError) {
+      res.writeHead(500, { "Content-Type": "application/json" })
+      res.end(JSON.stringify({ error: String(dispatchError) }))
+      return true
+    }
   }
 
   if (ORCHESTRATOR_INPUT_PATH_REGEX.test(requestUrl.pathname) && req.method === "POST") {
@@ -97,20 +118,20 @@ export async function handleOrchestratorRoutes(
         return true
       }
 
-      if (
-        runningProcessKind !== "orchestrator" ||
-        !runningProcessCanAcceptInput ||
-        !runningProcess?.stdin ||
-        runningProcess.stdin.destroyed
-      ) {
+      if (!bridge.runningOrchestratorAcpSessionId) {
         res.writeHead(409, { "Content-Type": "application/json" })
         res.end(JSON.stringify({ error: "orchestrator is not accepting input" }))
         return true
       }
-
-      runningProcess.stdin.write(`${message}\n`)
-      res.writeHead(202, { "Content-Type": "application/json" })
-      res.end(JSON.stringify({ status: "sent" }))
+      try {
+        const { acpSessionManager } = await import("../acp-session-manager.ts")
+        acpSessionManager.enqueuePrompt(bridge.runningOrchestratorAcpSessionId, message)
+        res.writeHead(202, { "Content-Type": "application/json" })
+        res.end(JSON.stringify({ status: "sent" }))
+      } catch (enqueueError) {
+        res.writeHead(409, { "Content-Type": "application/json" })
+        res.end(JSON.stringify({ error: String(enqueueError) }))
+      }
     } catch (orchestratorInputError) {
       res.writeHead(500, { "Content-Type": "application/json" })
       res.end(JSON.stringify({ error: String(orchestratorInputError) }))
@@ -131,7 +152,7 @@ export async function handleOrchestratorRoutes(
       }
 
       const skillName = stage === "planning" ? "gds-sprint-planning" : "gds-retrospective"
-      const model = DEFAULT_STAGE_MODELS[stage]
+      const model = "Unavailable"
       const epicLabel =
         parsed.epicId ||
         (Number.isFinite(parsed.epicNumber) ? `epic-${parsed.epicNumber}` : "unknown-epic")
@@ -163,7 +184,7 @@ export async function handleOrchestratorRoutes(
         await writeFile(promptPath, `${prompt}\n`, "utf8")
         await writeFile(logPath, "", "utf8")
 
-        const command = buildAgentCommand(model, promptPath)
+        const command = ""
         const session = createRuntimeSession({
           id: sessionId,
           skill: skillName,
@@ -183,7 +204,7 @@ export async function handleOrchestratorRoutes(
           status: "planned",
           startedAt: session.startedAt,
           endedAt: null,
-          usage: zeroUsage(),
+          usage: null,
           logPath: session.logPath,
           promptPath: session.promptPath,
           command: session.command,
@@ -203,16 +224,21 @@ export async function handleOrchestratorRoutes(
   if (requestUrl.pathname === "/api/orchestrator/stop" && req.method === "POST") {
     ensureRunningProcessStateIsFresh()
 
-    if (!runningProcess) {
-      res.writeHead(200, { "Content-Type": "application/json" })
-      res.end(JSON.stringify({ status: "idle" }))
-      return true
+    if (bridge.runningOrchestratorAcpSessionId) {
+      try {
+        const { acpSessionManager } = await import("../acp-session-manager.ts")
+        acpSessionManager.cancel(bridge.runningOrchestratorAcpSessionId)
+      } catch {
+        // ignore
+      }
+      bridge.setRunningOrchestratorAcpSessionId(null)
     }
-
-    runningProcess.kill()
-    setRunningProcess(null)
-    setRunningProcessCanAcceptInput(false)
-    setRunningProcessKind(null)
+    if (runningProcess) {
+      runningProcess.kill()
+      setRunningProcess(null)
+      setRunningProcessCanAcceptInput(false)
+      setRunningProcessKind(null)
+    }
     res.writeHead(200, { "Content-Type": "application/json" })
     res.end(JSON.stringify({ status: "stopped" }))
     return true

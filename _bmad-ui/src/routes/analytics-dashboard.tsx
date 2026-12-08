@@ -29,7 +29,7 @@ function AnalyticsDashboardPage() {
   }
 
   const sessionsWithUsage = data.sessions.filter(
-    (s) => s.usage.totalTokens > 0 || s.usage.requests > 0
+    (s) => (s.usage?.totalTokens ?? 0) > 0 || (s.usage?.requests ?? 0) > 0
   )
 
   const hasSessions = data.sessions.length > 0
@@ -42,20 +42,24 @@ function AnalyticsDashboardPage() {
         <h2>Project Usage</h2>
         <AnalyticsCostBanner costing={data.costing} />
         <div className="stat-grid">
-          <StatCard label="Total Requests" value={formatNumber(data.project.requests, 2)} />
+          <StatCard label="Total Requests" value={data.project ? formatNumber(data.project.requests, 2) : "Unavailable"} />
           <StatCard
             label="Total Tokens"
-            sub={`↑${formatNumber(data.project.tokensIn)} ↓${formatNumber(data.project.tokensOut)}`}
-            value={formatNumber(data.project.totalTokens)}
+            sub={
+              data.project
+                ? `↑${formatNumber(data.project.tokensIn)} ↓${formatNumber(data.project.tokensOut)}`
+                : undefined
+            }
+            value={data.project ? formatNumber(data.project.totalTokens) : "Unavailable"}
           />
           <StatCard
             label="Cached Tokens"
             sub={
-              data.project.tokensIn > 0
+              data.project && data.project.tokensIn > 0
                 ? `${Math.round((data.project.tokensCached / data.project.tokensIn) * 100)}% cache hit`
                 : undefined
             }
-            value={formatNumber(data.project.tokensCached)}
+            value={data.project ? formatNumber(data.project.tokensCached) : "Unavailable"}
           />
           <StatCard
             label="Sessions Tracked"
@@ -66,8 +70,16 @@ function AnalyticsDashboardPage() {
           <StatCard label="Epics Tracked" value={String(data.epics.length)} />
           <StatCard
             label="Estimated Cost"
-            sub={`${formatNumber(data.project.requests, 2)} requests × $0.04`}
-            value={formatUsd(data.project.requests * COST_PER_REQUEST_USD)}
+            sub={
+              data.project
+                ? `${formatNumber(data.project.requests, 2)} requests × $0.04`
+                : undefined
+            }
+            value={
+              data.project
+                ? formatUsd(data.project.requests * COST_PER_REQUEST_USD)
+                : "Unavailable"
+            }
           />
         </div>
       </section>

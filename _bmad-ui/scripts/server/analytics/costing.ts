@@ -36,12 +36,21 @@ export type SessionAnalyticsData = {
   status: string
   startedAt: string
   endedAt: string | null
-  usage: TokenUsageData
+  usage?: TokenUsageData | null
+  gitAutomation?: {
+    enabled: boolean
+    status: "off" | "unavailable" | "awaiting" | "running" | "done" | "skipped" | "failed"
+    summary: string
+    canRun: boolean
+    canSkip: boolean
+    error?: string | null
+  } | null
   // Operational fields — present for BMAD-launched sessions, absent for VS Code sessions
   logPath?: string | null
   promptPath?: string | null
   command?: string | null
   worktreePath?: string | null
+  acpSessionId?: string | null
   exitCode?: number | null
   error?: string | null
   userMessages?: Array<{ id: string; text: string; sentAt: string }>
@@ -135,7 +144,7 @@ export function toNullableNumber(value: unknown): number | null {
 
 export function normalizeAnalyticsCosting(
   rawCosting: unknown,
-  projectUsage: TokenUsageData,
+  projectUsage: TokenUsageData | null,
 ): AnalyticsCostingData {
   const fallbackRates: AnalyticsRatesUsdData = {
     premiumRequest: null,
@@ -186,13 +195,15 @@ export function normalizeAnalyticsCosting(
           "https://docs.github.com/en/copilot/rolling-out-github-copilot-at-scale/choosing-your-enterprises-plan-for-github-copilot",
       }
 
+  const usage = projectUsage ?? zeroUsage()
+
   const fromPremiumRequests =
     rates.premiumRequest === null
       ? null
-      : Number((projectUsage.requests * rates.premiumRequest).toFixed(4))
+      : Number((usage.requests * rates.premiumRequest).toFixed(4))
 
   const billableInput = Math.max(
-    projectUsage.tokensIn - projectUsage.tokensCached,
+    usage.tokensIn - usage.tokensCached,
     0,
   )
   const canEstimateTokens =
@@ -206,8 +217,8 @@ export function normalizeAnalyticsCosting(
     ? Number(
         (
           (billableInput / 1_000_000) * inputRate +
-          (projectUsage.tokensOut / 1_000_000) * outputRate +
-          (projectUsage.tokensCached / 1_000_000) * cachedInputRate
+          (usage.tokensOut / 1_000_000) * outputRate +
+          (usage.tokensCached / 1_000_000) * cachedInputRate
         ).toFixed(4),
       )
     : null
@@ -245,11 +256,11 @@ export function normalizeAnalyticsCosting(
     },
     subscription,
     totals: {
-      premiumRequests: projectUsage.requests,
-      tokensIn: projectUsage.tokensIn,
-      tokensOut: projectUsage.tokensOut,
-      tokensCached: projectUsage.tokensCached,
-      totalTokens: projectUsage.totalTokens,
+      premiumRequests: usage.requests,
+      tokensIn: usage.tokensIn,
+      tokensOut: usage.tokensOut,
+      tokensCached: usage.tokensCached,
+      totalTokens: usage.totalTokens,
     },
     ratesUsd: rates || fallbackRates,
     estimatedCostUsd: {

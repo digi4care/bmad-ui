@@ -19,6 +19,26 @@ async function setupEpicPage(page: Page): Promise<void> {
 	await abortRoute(page, "**/api/events/**")
 }
 
+const ACTIVE_PROJECT = {
+	id: "/workspace/workflow-actions",
+	name: "Workflow Actions",
+	path: "/workspace/workflow-actions",
+}
+
+test.beforeEach(async ({ page }) => {
+	await page.route("**/api/browser-session", async (route) => {
+		await route.fulfill({ json: { csrfToken: "test-csrf-token" } })
+	})
+	await page.route("**/api/projects", async (route) => {
+		await route.fulfill({
+			json: { activeProject: ACTIVE_PROJECT, recentProjects: [ACTIVE_PROJECT] },
+		})
+	})
+	await page.route("**/api/analytics", async (route) => {
+		await route.fulfill({ json: { sessions: [] } })
+	})
+})
+
 test.describe("Workflow actions — Plan all stories", () => {
 	test("Plan all stories button renders with eligible story count", async ({ page }) => {
 		const errors = captureConsoleErrors(page)

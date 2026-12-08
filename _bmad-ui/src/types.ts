@@ -56,6 +56,14 @@ export type RuntimeSession = {
   agentTurns?: number
   gitCommits?: number
   gitPushes?: number
+  gitAutomation?: {
+    enabled: boolean
+    status: string
+    summary: string
+    canRun: boolean
+    canSkip: boolean
+    error?: string | null
+  } | null
 }
 
 export type RuntimeState = {
@@ -290,7 +298,7 @@ export type SessionAnalytics = {
   status: string
   startedAt: string
   endedAt: string | null
-  usage: TokenUsage
+  usage: TokenUsage | null
   // Rich outcome & complexity metrics populated by the sync daemon
   outcome?: string | null
   agentActiveMinutes?: number
@@ -298,20 +306,28 @@ export type SessionAnalytics = {
   agentTurns?: number
   gitCommits?: number
   gitPushes?: number
+  gitAutomation?: {
+    enabled: boolean
+    status: string
+    summary: string
+    canRun: boolean
+    canSkip: boolean
+    error?: string | null
+  } | null
 }
 
 export type StoryAnalytics = {
   storyId: string
   epicId: string | null
   sessionCount: number
-  usage: TokenUsage
+  usage: TokenUsage | null
 }
 
 export type EpicAnalytics = {
   epicId: string
   storyCount: number
   sessionCount: number
-  usage: TokenUsage
+  usage: TokenUsage | null
 }
 
 export type SessionOutcome =
@@ -353,7 +369,7 @@ export type AnalyticsResponse = {
   sessions: SessionAnalytics[]
   stories: StoryAnalytics[]
   epics: EpicAnalytics[]
-  project: TokenUsage
+  project: TokenUsage | null
   costing: AnalyticsCosting
   quality: AnalyticsQuality
 }

@@ -523,6 +523,32 @@ function LegacySessionDetailPage() {
     }
   }, [sessionId])
 
+  const handleGitRun = useCallback(async () => {
+    setSessionActionPending("abort")
+    try {
+      await apiFetch(`/api/session/${encodeURIComponent(sessionId)}/git-automation/run`, { method: "POST" })
+      const response = await apiFetch(`/api/session/${encodeURIComponent(sessionId)}`)
+      if (response.ok) setData(await response.json())
+    } catch {
+      // ignore
+    } finally {
+      setSessionActionPending(null)
+    }
+  }, [sessionId])
+
+  const handleGitSkip = useCallback(async () => {
+    setSessionActionPending("abort")
+    try {
+      await apiFetch(`/api/session/${encodeURIComponent(sessionId)}/git-automation/skip`, { method: "POST" })
+      const response = await apiFetch(`/api/session/${encodeURIComponent(sessionId)}`)
+      if (response.ok) setData(await response.json())
+    } catch {
+      // ignore
+    } finally {
+      setSessionActionPending(null)
+    }
+  }, [sessionId])
+
   if (loading) {
     return <main className="screen loading">Loading session detail...</main>
   }
@@ -654,6 +680,23 @@ function LegacySessionDetailPage() {
                 <tr>
                   <th>Error</th>
                   <td>{session.error || "-"}</td>
+                </tr>
+                <tr>
+                  <th>Git automation</th>
+                  <td>
+                    <div>Git automation</div>
+                    <div>{session.gitAutomation?.summary ?? "Git automation unavailable."}</div>
+                    {session.gitAutomation?.canRun ? (
+                      <button type="button" onClick={handleGitRun} disabled={sessionActionPending !== null}>
+                        Run Git automation
+                      </button>
+                    ) : null}
+                    {session.gitAutomation?.canSkip ? (
+                      <button type="button" onClick={handleGitSkip} disabled={sessionActionPending !== null}>
+                        Skip Git automation
+                      </button>
+                    ) : null}
+                  </td>
                 </tr>
                 <tr>
                   <th>Log Path</th>

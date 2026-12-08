@@ -12,7 +12,7 @@ import {
 type ModelAggregate = {
   model: string
   sessionCount: number
-  usage: TokenUsage
+  usage: TokenUsage | null
 }
 
 function AnalyticsModelsPage() {
@@ -36,22 +36,30 @@ function AnalyticsModelsPage() {
     const existing = modelMap.get(key)
     if (existing) {
       existing.sessionCount += 1
-      existing.usage.requests += session.usage.requests
-      existing.usage.tokensIn += session.usage.tokensIn
-      existing.usage.tokensOut += session.usage.tokensOut
-      existing.usage.tokensCached += session.usage.tokensCached
-      existing.usage.totalTokens += session.usage.totalTokens
+      if (session.usage) {
+        if (existing.usage) {
+          existing.usage.requests += session.usage.requests
+          existing.usage.tokensIn += session.usage.tokensIn
+          existing.usage.tokensOut += session.usage.tokensOut
+          existing.usage.tokensCached += session.usage.tokensCached
+          existing.usage.totalTokens += session.usage.totalTokens
+        }
+        // If a previous contributor was missing usage, keep aggregate
+        // unavailable (partial data is not a complete total).
+      } else {
+        existing.usage = null
+      }
     } else {
       modelMap.set(key, {
         model: key,
         sessionCount: 1,
-        usage: { ...session.usage },
+        usage: session.usage ? { ...session.usage } : null,
       })
     }
   }
 
-  const models = [...modelMap.values()].sort((a, b) => b.usage.totalTokens - a.usage.totalTokens)
-  const maxTotal = Math.max(...models.map((m) => m.usage.totalTokens), 1)
+  const models = [...modelMap.values()].sort((a, b) => (b.usage?.totalTokens ?? 0) - (a.usage?.totalTokens ?? 0))
+  const maxTotal = Math.max(...models.map((m) => m.usage?.totalTokens ?? 0), 1)
 
   return (
     <main className="screen">
@@ -84,8 +92,8 @@ function AnalyticsModelsPage() {
                     </Link>
                   </td>
                   <td className="num-col">{model.sessionCount}</td>
-                  <td className="num-col">{formatNumber(model.usage.requests, 2)}</td>
-                  <td className="num-col bold">{formatNumber(model.usage.totalTokens)}</td>
+                  <td className="num-col">{model.usage ? formatNumber(model.usage.requests, 2) : "Unavailable"}</td>
+                  <td className="num-col bold">{model.usage ? formatNumber(model.usage.totalTokens) : "Unavailable"}</td>
                   <td className="num-col">
                     <UsageCell usage={model.usage} />
                   </td>

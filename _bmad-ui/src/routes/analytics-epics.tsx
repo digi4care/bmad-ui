@@ -23,7 +23,7 @@ function AnalyticsEpicsPage() {
     )
   }
 
-  const maxEpicTotal = Math.max(...data.epics.map((e) => e.usage.totalTokens), 1)
+  const maxEpicTotal = Math.max(...data.epics.map((e) => e.usage?.totalTokens ?? 0), 1)
 
   return (
     <main className="screen">
@@ -56,8 +56,8 @@ function AnalyticsEpicsPage() {
                       {epic.epicId}
                     </Link>
                   </td>
-                  <td className="num-col">{formatNumber(epic.usage.requests, 2)}</td>
-                  <td className="num-col bold">{formatNumber(epic.usage.totalTokens)}</td>
+                  <td className="num-col">{epic.usage ? formatNumber(epic.usage.requests, 2) : "Unavailable"}</td>
+                  <td className="num-col bold">{epic.usage ? formatNumber(epic.usage.totalTokens) : "Unavailable"}</td>
                   <td className="num-col">
                     <UsageCell usage={epic.usage} />
                   </td>
