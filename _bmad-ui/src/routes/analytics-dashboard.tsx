@@ -42,7 +42,10 @@ function AnalyticsDashboardPage() {
         <h2>Project Usage</h2>
         <AnalyticsCostBanner costing={data.costing} />
         <div className="stat-grid">
-          <StatCard label="Total Requests" value={data.project ? formatNumber(data.project.requests, 2) : "Unavailable"} />
+          <StatCard
+            label="Total Requests"
+            value={data.project ? formatNumber(data.project.requests, 2) : "Unavailable"}
+          />
           <StatCard
             label="Total Tokens"
             sub={
@@ -76,9 +79,7 @@ function AnalyticsDashboardPage() {
                 : undefined
             }
             value={
-              data.project
-                ? formatUsd(data.project.requests * COST_PER_REQUEST_USD)
-                : "Unavailable"
+              data.project ? formatUsd(data.project.requests * COST_PER_REQUEST_USD) : "Unavailable"
             }
           />
         </div>

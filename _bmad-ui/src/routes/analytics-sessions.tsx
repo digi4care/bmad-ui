@@ -66,8 +66,12 @@ function AnalyticsSessionsPage() {
                   <td>
                     <StatusBadge status={session.status} />
                   </td>
-                  <td className="num-col">{session.usage ? formatNumber(session.usage.requests, 2) : "Unavailable"}</td>
-                  <td className="num-col bold">{session.usage ? formatNumber(session.usage.totalTokens) : "Unavailable"}</td>
+                  <td className="num-col">
+                    {session.usage ? formatNumber(session.usage.requests, 2) : "Unavailable"}
+                  </td>
+                  <td className="num-col bold">
+                    {session.usage ? formatNumber(session.usage.totalTokens) : "Unavailable"}
+                  </td>
                   <td className="num-col">
                     <UsageCell usage={session.usage} />
                   </td>

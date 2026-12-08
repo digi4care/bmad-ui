@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query"
-import { Link, createRoute } from "@tanstack/react-router"
+import { createRoute, Link } from "@tanstack/react-router"
 import { useEffect, useState } from "react"
 import { apiFetch, ensureBrowserSession } from "../lib/api"
 import { apiUrl, IS_GLOBAL_APP, IS_LOCAL_MODE } from "../lib/mode"
@@ -134,7 +134,12 @@ function SettingsPage() {
       if (activeProject) {
         queryClient.setQueryData(["git-automation", activeProject.id], { enabled: payload.enabled })
       }
-      setGitNotice(payload.message ?? (payload.enabled ? "Git automation enabled for this project." : "Git automation turned off for this project."))
+      setGitNotice(
+        payload.message ??
+          (payload.enabled
+            ? "Git automation enabled for this project."
+            : "Git automation turned off for this project.")
+      )
       setConfirmEnable(false)
     } catch {
       setGitError("Could not save project Git automation setting.")
@@ -757,10 +762,12 @@ function SettingsPage() {
               Enable Git/worktree automation after successful runs
             </label>
             <p className="harness-help">
-              Off by default for every project. When off, BMAD does not check out branches, fetch, pull, merge, push, or remove worktrees.
+              Off by default for every project. When off, BMAD does not check out branches, fetch,
+              pull, merge, push, or remove worktrees.
             </p>
             <p className="harness-help">
-              BMAD artifact generation and workflow/story status updates are not controlled by this setting.
+              BMAD artifact generation and workflow/story status updates are not controlled by this
+              setting.
             </p>
             {confirmEnable ? (
               <div className="harness-delete-confirm">
@@ -768,10 +775,20 @@ function SettingsPage() {
                   Enabling Git automation allows merging session branches into the main branch and
                   pushing. Continue?
                 </span>
-                <button className="cta" disabled={gitSaving} onClick={() => void saveGitAutomation(true)} type="button">
+                <button
+                  className="cta"
+                  disabled={gitSaving}
+                  onClick={() => void saveGitAutomation(true)}
+                  type="button"
+                >
                   {gitSaving ? "Saving…" : "Confirm enable"}
                 </button>
-                <button className="ghost" disabled={gitSaving} onClick={() => setConfirmEnable(false)} type="button">
+                <button
+                  className="ghost"
+                  disabled={gitSaving}
+                  onClick={() => setConfirmEnable(false)}
+                  type="button"
+                >
                   Cancel
                 </button>
               </div>

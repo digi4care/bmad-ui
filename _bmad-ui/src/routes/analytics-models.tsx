@@ -58,7 +58,9 @@ function AnalyticsModelsPage() {
     }
   }
 
-  const models = [...modelMap.values()].sort((a, b) => (b.usage?.totalTokens ?? 0) - (a.usage?.totalTokens ?? 0))
+  const models = [...modelMap.values()].sort(
+    (a, b) => (b.usage?.totalTokens ?? 0) - (a.usage?.totalTokens ?? 0)
+  )
   const maxTotal = Math.max(...models.map((m) => m.usage?.totalTokens ?? 0), 1)
 
   return (
@@ -92,8 +94,12 @@ function AnalyticsModelsPage() {
                     </Link>
                   </td>
                   <td className="num-col">{model.sessionCount}</td>
-                  <td className="num-col">{model.usage ? formatNumber(model.usage.requests, 2) : "Unavailable"}</td>
-                  <td className="num-col bold">{model.usage ? formatNumber(model.usage.totalTokens) : "Unavailable"}</td>
+                  <td className="num-col">
+                    {model.usage ? formatNumber(model.usage.requests, 2) : "Unavailable"}
+                  </td>
+                  <td className="num-col bold">
+                    {model.usage ? formatNumber(model.usage.totalTokens) : "Unavailable"}
+                  </td>
                   <td className="num-col">
                     <UsageCell usage={model.usage} />
                   </td>

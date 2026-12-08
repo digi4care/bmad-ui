@@ -56,8 +56,12 @@ function AnalyticsEpicsPage() {
                       {epic.epicId}
                     </Link>
                   </td>
-                  <td className="num-col">{epic.usage ? formatNumber(epic.usage.requests, 2) : "Unavailable"}</td>
-                  <td className="num-col bold">{epic.usage ? formatNumber(epic.usage.totalTokens) : "Unavailable"}</td>
+                  <td className="num-col">
+                    {epic.usage ? formatNumber(epic.usage.requests, 2) : "Unavailable"}
+                  </td>
+                  <td className="num-col bold">
+                    {epic.usage ? formatNumber(epic.usage.totalTokens) : "Unavailable"}
+                  </td>
                   <td className="num-col">
                     <UsageCell usage={epic.usage} />
                   </td>

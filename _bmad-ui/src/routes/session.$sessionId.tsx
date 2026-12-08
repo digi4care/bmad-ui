@@ -526,7 +526,9 @@ function LegacySessionDetailPage() {
   const handleGitRun = useCallback(async () => {
     setSessionActionPending("abort")
     try {
-      await apiFetch(`/api/session/${encodeURIComponent(sessionId)}/git-automation/run`, { method: "POST" })
+      await apiFetch(`/api/session/${encodeURIComponent(sessionId)}/git-automation/run`, {
+        method: "POST",
+      })
       const response = await apiFetch(`/api/session/${encodeURIComponent(sessionId)}`)
       if (response.ok) setData(await response.json())
     } catch {
@@ -539,7 +541,9 @@ function LegacySessionDetailPage() {
   const handleGitSkip = useCallback(async () => {
     setSessionActionPending("abort")
     try {
-      await apiFetch(`/api/session/${encodeURIComponent(sessionId)}/git-automation/skip`, { method: "POST" })
+      await apiFetch(`/api/session/${encodeURIComponent(sessionId)}/git-automation/skip`, {
+        method: "POST",
+      })
       const response = await apiFetch(`/api/session/${encodeURIComponent(sessionId)}`)
       if (response.ok) setData(await response.json())
     } catch {
@@ -687,12 +691,20 @@ function LegacySessionDetailPage() {
                     <div>Git automation</div>
                     <div>{session.gitAutomation?.summary ?? "Git automation unavailable."}</div>
                     {session.gitAutomation?.canRun ? (
-                      <button type="button" onClick={handleGitRun} disabled={sessionActionPending !== null}>
+                      <button
+                        type="button"
+                        onClick={handleGitRun}
+                        disabled={sessionActionPending !== null}
+                      >
                         Run Git automation
                       </button>
                     ) : null}
                     {session.gitAutomation?.canSkip ? (
-                      <button type="button" onClick={handleGitSkip} disabled={sessionActionPending !== null}>
+                      <button
+                        type="button"
+                        onClick={handleGitSkip}
+                        disabled={sessionActionPending !== null}
+                      >
                         Skip Git automation
                       </button>
                     ) : null}

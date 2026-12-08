@@ -35,13 +35,23 @@ function AnalyticsStoryDetailPage() {
         <AnalyticsCostBanner costing={data.costing} />
         {story && (
           <div className="stat-grid">
-            <StatCard label="Requests" value={story.usage ? formatNumber(story.usage.requests, 2) : "Unavailable"} />
+            <StatCard
+              label="Requests"
+              value={story.usage ? formatNumber(story.usage.requests, 2) : "Unavailable"}
+            />
             <StatCard
               label="Total Tokens"
-              sub={story.usage ? `↑${formatNumber(story.usage.tokensIn)} ↓${formatNumber(story.usage.tokensOut)}` : undefined}
+              sub={
+                story.usage
+                  ? `↑${formatNumber(story.usage.tokensIn)} ↓${formatNumber(story.usage.tokensOut)}`
+                  : undefined
+              }
               value={story.usage ? formatNumber(story.usage.totalTokens) : "Unavailable"}
             />
-            <StatCard label="Cached Tokens" value={story.usage ? formatNumber(story.usage.tokensCached) : "Unavailable"} />
+            <StatCard
+              label="Cached Tokens"
+              value={story.usage ? formatNumber(story.usage.tokensCached) : "Unavailable"}
+            />
             <StatCard label="Epic" value={story.epicId ?? "—"} />
             <StatCard label="Sessions" value={String(story.sessionCount)} />
           </div>
@@ -85,8 +95,12 @@ function AnalyticsStoryDetailPage() {
                     <td>
                       <StatusBadge status={session.status} />
                     </td>
-                    <td className="num-col">{session.usage ? formatNumber(session.usage.requests, 2) : "Unavailable"}</td>
-                    <td className="num-col bold">{session.usage ? formatNumber(session.usage.totalTokens) : "Unavailable"}</td>
+                    <td className="num-col">
+                      {session.usage ? formatNumber(session.usage.requests, 2) : "Unavailable"}
+                    </td>
+                    <td className="num-col bold">
+                      {session.usage ? formatNumber(session.usage.totalTokens) : "Unavailable"}
+                    </td>
                     <td className="num-col">
                       <UsageCell usage={session.usage} />
                     </td>

@@ -1,7 +1,7 @@
 import { createRoute } from "@tanstack/react-router"
-import type { TokenUsage } from "../types"
 import { StatusBadge } from "../app"
 import { PageSkeleton, QueryErrorState } from "../lib/loading-states"
+import type { TokenUsage } from "../types"
 import { analyticsLayoutRoute } from "./analytics"
 import {
   AnalyticsCostBanner,
@@ -58,13 +58,23 @@ function AnalyticsModelDetailPage() {
         <AnalyticsCostBanner costing={data.costing} />
         <div className="stat-grid">
           <StatCard label="Sessions" value={String(modelSessions.length)} />
-          <StatCard label="Requests" value={totals ? formatNumber(totals.requests, 2) : "Unavailable"} />
+          <StatCard
+            label="Requests"
+            value={totals ? formatNumber(totals.requests, 2) : "Unavailable"}
+          />
           <StatCard
             label="Total Tokens"
-            sub={totals ? `↑${formatNumber(totals.tokensIn)} ↓${formatNumber(totals.tokensOut)}` : undefined}
+            sub={
+              totals
+                ? `↑${formatNumber(totals.tokensIn)} ↓${formatNumber(totals.tokensOut)}`
+                : undefined
+            }
             value={totals ? formatNumber(totals.totalTokens) : "Unavailable"}
           />
-          <StatCard label="Cached Tokens" value={totals ? formatNumber(totals.tokensCached) : "Unavailable"} />
+          <StatCard
+            label="Cached Tokens"
+            value={totals ? formatNumber(totals.tokensCached) : "Unavailable"}
+          />
         </div>
       </section>
 
@@ -104,8 +114,12 @@ function AnalyticsModelDetailPage() {
                     <td>
                       <StatusBadge status={session.status} />
                     </td>
-                    <td className="num-col">{session.usage ? formatNumber(session.usage.requests, 2) : "Unavailable"}</td>
-                    <td className="num-col bold">{session.usage ? formatNumber(session.usage.totalTokens) : "Unavailable"}</td>
+                    <td className="num-col">
+                      {session.usage ? formatNumber(session.usage.requests, 2) : "Unavailable"}
+                    </td>
+                    <td className="num-col bold">
+                      {session.usage ? formatNumber(session.usage.totalTokens) : "Unavailable"}
+                    </td>
                     <td className="num-col">
                       <UsageCell usage={session.usage} />
                     </td>

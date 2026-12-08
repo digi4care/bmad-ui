@@ -56,8 +56,12 @@ function AnalyticsStoriesPage() {
                   <td>
                     <span className="mono muted">{story.epicId ?? "—"}</span>
                   </td>
-                  <td className="num-col">{story.usage ? formatNumber(story.usage.requests, 2) : "Unavailable"}</td>
-                  <td className="num-col bold">{story.usage ? formatNumber(story.usage.totalTokens) : "Unavailable"}</td>
+                  <td className="num-col">
+                    {story.usage ? formatNumber(story.usage.requests, 2) : "Unavailable"}
+                  </td>
+                  <td className="num-col bold">
+                    {story.usage ? formatNumber(story.usage.totalTokens) : "Unavailable"}
+                  </td>
                   <td className="num-col">
                     <UsageCell usage={story.usage} />
                   </td>
