@@ -1,17 +1,17 @@
 import { createRoute, Link, useNavigate, useParams } from "@tanstack/react-router"
 import { type FormEvent, useCallback, useEffect, useRef, useState } from "react"
 import { StatusBadge } from "../app"
-import { apiFetch } from "../lib/api"
 import {
+  type AcpChatItem,
+  type AcpSessionEvent,
+  type AcpSessionState,
   buildAcpChatItems,
   consumeAcpComposerFocus,
   fetchAcpSession,
   isAcpPromptInFlight,
   readAcpError,
-  type AcpChatItem,
-  type AcpSessionEvent,
-  type AcpSessionState,
 } from "../lib/acp"
+import { apiFetch } from "../lib/api"
 import { apiUrl, IS_LOCAL_MODE } from "../lib/mode"
 import type { SessionDetailResponse } from "../types"
 import { rootRoute, useProjectsQuery } from "./__root"
@@ -786,9 +786,7 @@ function AcpToolCallView(props: { item: AcpChatItem }) {
       >
         {buttonLabel}
       </button>
-      {expanded ? (
-        <pre className="acp-tool-details">{JSON.stringify(details, null, 2)}</pre>
-      ) : null}
+      {expanded ? <pre className="acp-tool-details">{JSON.stringify(details, null, 2)}</pre> : null}
     </div>
   )
 }
@@ -809,7 +807,10 @@ function AcpChatItemView(props: { item: AcpChatItem }) {
     return <AcpToolCallView item={item} />
   }
   return (
-    <p className={`acp-status acp-status-${item.tone ?? "info"}`} role={item.tone === "error" ? "alert" : undefined}>
+    <p
+      className={`acp-status acp-status-${item.tone ?? "info"}`}
+      role={item.tone === "error" ? "alert" : undefined}
+    >
       {item.text}
     </p>
   )
@@ -868,7 +869,9 @@ function AcpChatView(props: { initial: AcpSessionState }) {
           throw new Error(await readAcpError(response))
         }
       } catch (permissionError) {
-        setSendError(permissionError instanceof Error ? permissionError.message : String(permissionError))
+        setSendError(
+          permissionError instanceof Error ? permissionError.message : String(permissionError)
+        )
       }
     },
     [pendingPermissionEvent, session.id]
@@ -994,9 +997,12 @@ function AcpChatView(props: { initial: AcpSessionState }) {
     setCancelPending(true)
     setSendError(null)
     try {
-      const response = await apiFetch(`/api/acp/sessions/${encodeURIComponent(session.id)}/cancel`, {
-        method: "POST",
-      })
+      const response = await apiFetch(
+        `/api/acp/sessions/${encodeURIComponent(session.id)}/cancel`,
+        {
+          method: "POST",
+        }
+      )
       if (!response.ok) {
         throw new Error(await readAcpError(response))
       }
@@ -1064,7 +1070,7 @@ function AcpChatView(props: { initial: AcpSessionState }) {
           </div>
         ) : null}
         {promptInFlight ? (
-          <div className="chat-typing-indicator" aria-label="Assistant is responding">
+          <div className="chat-typing-indicator" role="status" aria-label="Assistant is responding">
             <span />
             <span />
             <span />
