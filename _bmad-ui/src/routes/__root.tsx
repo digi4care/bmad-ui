@@ -1,8 +1,8 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { createRootRoute, Link, Outlet, useLocation, useNavigate } from "@tanstack/react-router"
 import { useCallback, useRef, useState } from "react"
+import { type AcpSessionState, readAcpError, requestAcpComposerFocus } from "../lib/acp"
 import { apiFetch, ensureBrowserSession } from "../lib/api"
-import { readAcpError, requestAcpComposerFocus, type AcpSessionState } from "../lib/acp"
 import { apiUrl, IS_GLOBAL_APP, IS_LOCAL_MODE, PROD_DISABLED_TITLE } from "../lib/mode"
 import type { AnalyticsResponse, SessionAnalytics } from "../types"
 
