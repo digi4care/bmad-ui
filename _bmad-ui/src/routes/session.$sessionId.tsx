@@ -1,20 +1,20 @@
 import { createRoute, Link, useNavigate, useParams } from "@tanstack/react-router"
 import { type FormEvent, useCallback, useEffect, useRef, useState } from "react"
 import { StatusBadge } from "../app"
-import { apiFetch } from "../lib/api"
 import {
+  type AcpAvailableCommand,
+  type AcpChatItem,
+  type AcpConfigOption,
+  type AcpConfigSelectOption,
+  type AcpSessionEvent,
+  type AcpSessionState,
   buildAcpChatItems,
   consumeAcpComposerFocus,
   fetchAcpSession,
   isAcpPromptInFlight,
   readAcpError,
-  type AcpAvailableCommand,
-  type AcpChatItem,
-  type AcpConfigOption,
-  type AcpConfigSelectOption,
-  type AcpSessionState,
-  type AcpSessionEvent,
 } from "../lib/acp"
+import { apiFetch } from "../lib/api"
 import { apiUrl, IS_LOCAL_MODE } from "../lib/mode"
 import type { SessionDetailResponse } from "../types"
 import { rootRoute, useProjectsQuery } from "./__root"
@@ -789,9 +789,7 @@ function AcpToolCallView(props: { item: AcpChatItem }) {
       >
         {buttonLabel}
       </button>
-      {expanded ? (
-        <pre className="acp-tool-details">{JSON.stringify(details, null, 2)}</pre>
-      ) : null}
+      {expanded ? <pre className="acp-tool-details">{JSON.stringify(details, null, 2)}</pre> : null}
     </div>
   )
 }
@@ -812,7 +810,10 @@ function AcpChatItemView(props: { item: AcpChatItem }) {
     return <AcpToolCallView item={item} />
   }
   return (
-    <p className={`acp-status acp-status-${item.tone ?? "info"}`} role={item.tone === "error" ? "alert" : undefined}>
+    <p
+      className={`acp-status acp-status-${item.tone ?? "info"}`}
+      role={item.tone === "error" ? "alert" : undefined}
+    >
       {item.text}
     </p>
   )
@@ -874,7 +875,9 @@ function AcpChatView(props: { initial: AcpSessionState }) {
           throw new Error(await readAcpError(response))
         }
       } catch (permissionError) {
-        setSendError(permissionError instanceof Error ? permissionError.message : String(permissionError))
+        setSendError(
+          permissionError instanceof Error ? permissionError.message : String(permissionError)
+        )
       }
     },
     [pendingPermissionEvent, session.id]
@@ -951,9 +954,7 @@ function AcpChatView(props: { initial: AcpSessionState }) {
         const currentModeId = event.currentModeId
         if (typeof currentModeId === "string") {
           setSession((previous) =>
-            previous.modes
-              ? { ...previous, modes: { ...previous.modes, currentModeId } }
-              : previous
+            previous.modes ? { ...previous, modes: { ...previous.modes, currentModeId } } : previous
           )
         }
       } else if (event.type === "config_option_update") {
@@ -1025,9 +1026,12 @@ function AcpChatView(props: { initial: AcpSessionState }) {
     setCancelPending(true)
     setSendError(null)
     try {
-      const response = await apiFetch(`/api/acp/sessions/${encodeURIComponent(session.id)}/cancel`, {
-        method: "POST",
-      })
+      const response = await apiFetch(
+        `/api/acp/sessions/${encodeURIComponent(session.id)}/cancel`,
+        {
+          method: "POST",
+        }
+      )
       if (!response.ok) {
         throw new Error(await readAcpError(response))
       }
@@ -1095,7 +1099,7 @@ function AcpChatView(props: { initial: AcpSessionState }) {
           </div>
         ) : null}
         {promptInFlight ? (
-          <div className="chat-typing-indicator" aria-label="Assistant is responding">
+          <div className="chat-typing-indicator" role="status" aria-label="Assistant is responding">
             <span />
             <span />
             <span />
@@ -1135,8 +1139,12 @@ function AcpChatView(props: { initial: AcpSessionState }) {
               const modes = session.modes
               const configOptions = session.configOptions ?? []
               const modelOption = configOptions.find((option) => option.category === "model")
-              const effortOption = configOptions.find((option) => option.category === "thought_level")
-              const modeOption = !modes ? configOptions.find((option) => option.category === "mode") : undefined
+              const effortOption = configOptions.find(
+                (option) => option.category === "thought_level"
+              )
+              const modeOption = !modes
+                ? configOptions.find((option) => option.category === "mode")
+                : undefined
               const flattenOptions = (option: typeof modelOption) =>
                 (option?.options ?? []).flatMap((item): AcpConfigSelectOption[] =>
                   "options" in item && Array.isArray(item.options)
@@ -1152,15 +1160,23 @@ function AcpChatView(props: { initial: AcpSessionState }) {
                         aria-label="Model"
                         disabled={session.status !== "active" || sending}
                         onChange={(event) => {
-                          void apiFetch(`/api/acp/sessions/${encodeURIComponent(session.id)}/config-option`, {
-                            method: "POST",
-                            headers: { "Content-Type": "application/json" },
-                            body: JSON.stringify({ configId: modelOption?.id ?? "", value: event.target.value }),
-                          }).then(async (response) => {
-                            if (!response.ok) throw new Error(await readAcpError(response))
-                          }).catch((error) => {
-                            setSendError(error instanceof Error ? error.message : String(error))
-                          })
+                          void apiFetch(
+                            `/api/acp/sessions/${encodeURIComponent(session.id)}/config-option`,
+                            {
+                              method: "POST",
+                              headers: { "Content-Type": "application/json" },
+                              body: JSON.stringify({
+                                configId: modelOption?.id ?? "",
+                                value: event.target.value,
+                              }),
+                            }
+                          )
+                            .then(async (response) => {
+                              if (!response.ok) throw new Error(await readAcpError(response))
+                            })
+                            .catch((error) => {
+                              setSendError(error instanceof Error ? error.message : String(error))
+                            })
                         }}
                         value={String(modelOption?.currentValue ?? "")}
                       >
@@ -1179,15 +1195,20 @@ function AcpChatView(props: { initial: AcpSessionState }) {
                         aria-label="Mode"
                         disabled={session.status !== "active" || sending}
                         onChange={(event) => {
-                          void apiFetch(`/api/acp/sessions/${encodeURIComponent(session.id)}/mode`, {
-                            method: "POST",
-                            headers: { "Content-Type": "application/json" },
-                            body: JSON.stringify({ modeId: event.target.value }),
-                          }).then(async (response) => {
-                            if (!response.ok) throw new Error(await readAcpError(response))
-                          }).catch((error) => {
-                            setSendError(error instanceof Error ? error.message : String(error))
-                          })
+                          void apiFetch(
+                            `/api/acp/sessions/${encodeURIComponent(session.id)}/mode`,
+                            {
+                              method: "POST",
+                              headers: { "Content-Type": "application/json" },
+                              body: JSON.stringify({ modeId: event.target.value }),
+                            }
+                          )
+                            .then(async (response) => {
+                              if (!response.ok) throw new Error(await readAcpError(response))
+                            })
+                            .catch((error) => {
+                              setSendError(error instanceof Error ? error.message : String(error))
+                            })
                         }}
                         value={modes.currentModeId}
                       >
@@ -1205,15 +1226,23 @@ function AcpChatView(props: { initial: AcpSessionState }) {
                         aria-label="Mode"
                         disabled={session.status !== "active" || sending}
                         onChange={(event) => {
-                          void apiFetch(`/api/acp/sessions/${encodeURIComponent(session.id)}/config-option`, {
-                            method: "POST",
-                            headers: { "Content-Type": "application/json" },
-                            body: JSON.stringify({ configId: modeOption.id, value: event.target.value }),
-                          }).then(async (response) => {
-                            if (!response.ok) throw new Error(await readAcpError(response))
-                          }).catch((error) => {
-                            setSendError(error instanceof Error ? error.message : String(error))
-                          })
+                          void apiFetch(
+                            `/api/acp/sessions/${encodeURIComponent(session.id)}/config-option`,
+                            {
+                              method: "POST",
+                              headers: { "Content-Type": "application/json" },
+                              body: JSON.stringify({
+                                configId: modeOption.id,
+                                value: event.target.value,
+                              }),
+                            }
+                          )
+                            .then(async (response) => {
+                              if (!response.ok) throw new Error(await readAcpError(response))
+                            })
+                            .catch((error) => {
+                              setSendError(error instanceof Error ? error.message : String(error))
+                            })
                         }}
                         value={String(modeOption.currentValue ?? "")}
                       >
@@ -1232,15 +1261,23 @@ function AcpChatView(props: { initial: AcpSessionState }) {
                         aria-label="Reasoning effort"
                         disabled={session.status !== "active" || sending}
                         onChange={(event) => {
-                          void apiFetch(`/api/acp/sessions/${encodeURIComponent(session.id)}/config-option`, {
-                            method: "POST",
-                            headers: { "Content-Type": "application/json" },
-                            body: JSON.stringify({ configId: effortOption.id, value: event.target.value }),
-                          }).then(async (response) => {
-                            if (!response.ok) throw new Error(await readAcpError(response))
-                          }).catch((error) => {
-                            setSendError(error instanceof Error ? error.message : String(error))
-                          })
+                          void apiFetch(
+                            `/api/acp/sessions/${encodeURIComponent(session.id)}/config-option`,
+                            {
+                              method: "POST",
+                              headers: { "Content-Type": "application/json" },
+                              body: JSON.stringify({
+                                configId: effortOption.id,
+                                value: event.target.value,
+                              }),
+                            }
+                          )
+                            .then(async (response) => {
+                              if (!response.ok) throw new Error(await readAcpError(response))
+                            })
+                            .catch((error) => {
+                              setSendError(error instanceof Error ? error.message : String(error))
+                            })
                         }}
                         value={String(effortOption.currentValue ?? "")}
                       >
@@ -1265,7 +1302,14 @@ function AcpChatView(props: { initial: AcpSessionState }) {
                     <div
                       key={command.name}
                       onClick={() => setChatInput(`/${command.name} `)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter" || event.key === " ") {
+                          event.preventDefault()
+                          setChatInput(`/${command.name} `)
+                        }
+                      }}
                       role="option"
+                      tabIndex={0}
                     >
                       /{command.name} {command.description ?? ""}
                     </div>
@@ -1273,47 +1317,46 @@ function AcpChatView(props: { initial: AcpSessionState }) {
               </div>
             ) : null}
             <form className="chat-input-form" onSubmit={(event) => void handleSend(event)}>
-
-            <textarea
-              disabled={sending || session.status !== "active" || reconnecting}
-              onChange={(event) => setChatInput(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter" && !event.shiftKey) {
-                  event.preventDefault()
-                  event.currentTarget.form?.requestSubmit()
-                }
-              }}
-              placeholder="Send a prompt… (Enter to send, Shift+Enter for newline)"
-              ref={composerRef}
-              rows={1}
-              value={chatInput}
-            />
-            {promptInFlight ? (
+              <textarea
+                disabled={sending || session.status !== "active" || reconnecting}
+                onChange={(event) => setChatInput(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" && !event.shiftKey) {
+                    event.preventDefault()
+                    event.currentTarget.form?.requestSubmit()
+                  }
+                }}
+                placeholder="Send a prompt… (Enter to send, Shift+Enter for newline)"
+                ref={composerRef}
+                rows={1}
+                value={chatInput}
+              />
+              {promptInFlight ? (
+                <button
+                  aria-label="Cancel prompt"
+                  className="chat-send-btn acp-cancel-btn"
+                  disabled={cancelPending}
+                  onClick={() => void handleCancel()}
+                  title="Cancel prompt"
+                  type="button"
+                >
+                  ✕
+                </button>
+              ) : null}
               <button
-                aria-label="Cancel prompt"
-                className="chat-send-btn acp-cancel-btn"
-                disabled={cancelPending}
-                onClick={() => void handleCancel()}
-                title="Cancel prompt"
-                type="button"
+                className="chat-send-btn"
+                disabled={
+                  sending ||
+                  session.status !== "active" ||
+                  chatInput.trim().length === 0 ||
+                  reconnecting
+                }
+                title="Send prompt"
+                type="submit"
               >
-                ✕
+                {sending ? "…" : "↑"}
               </button>
-            ) : null}
-            <button
-              className="chat-send-btn"
-              disabled={
-                sending ||
-                session.status !== "active" ||
-                chatInput.trim().length === 0 ||
-                reconnecting
-              }
-              title="Send prompt"
-              type="submit"
-            >
-              {sending ? "…" : "↑"}
-            </button>
-          </form>
+            </form>
           </>
         )}
       </footer>
