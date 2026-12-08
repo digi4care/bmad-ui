@@ -985,7 +985,7 @@ function AcpChatView(props: { initial: AcpSessionState }) {
           <AcpChatItemView item={item} key={item.id} />
         ))}
         {promptInFlight ? (
-          <div className="chat-typing-indicator" role="status" aria-label="Assistant is responding">
+          <div className="chat-typing-indicator" aria-label="Assistant is responding" role="status">
             <span />
             <span />
             <span />

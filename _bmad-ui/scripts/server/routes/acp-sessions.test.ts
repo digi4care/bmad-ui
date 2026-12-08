@@ -11,8 +11,8 @@ import { ProjectRegistry } from "../project-registry.ts"
 import { resolveProjectDataDirectory } from "../platform-paths.ts"
 import type { HarnessRuntimeConfig } from "../harness-registry.ts"
 import { fakeAcpAgentScript } from "../runtime/acp-test-agent.ts"
-import { handleApiRequest } from "./index.ts"
 import { handleAcpSessionRoutes } from "./acp-sessions.ts"
+import { handleApiRequest } from "./index.ts"
 import type { HarnessRegistryPort } from "./harnesses.ts"
 
 const temporaryRoots: string[] = []
@@ -216,6 +216,58 @@ afterEach(async () => {
 
 
 describe("ACP session API", () => {
+  it("does not expose internal ACP start errors", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "bmad-ui-acp-session-error-"))
+    temporaryRoots.push(root)
+    setActiveProjectRoot(root)
+
+    const harness: HarnessRuntimeConfig = {
+      id: "9f2ac33d-5e1b-4b24-8e99-52ae06a5d170",
+      label: "Test ACP",
+      command: process.execPath,
+      args: [],
+      cwd: null,
+      enabled: true,
+      env: {},
+    }
+    const harnessRegistry: HarnessRegistryPort = {
+      list: async () => [harness],
+      create: async (input) => input,
+      update: async (_id, input) => input,
+      setEnabled: async (_id, enabled) => ({ ...harness, enabled }),
+      remove: async () => true,
+      getRuntimeConfig: async () => harness,
+    }
+    const sessions = {
+      start: async () => {
+        throw new Error("Internal ACP failure at /private/path: INTERNAL_ACP_START_SENTINEL")
+      },
+    } as unknown as AcpSessionManager
+
+    server = createServer((req, res) => {
+      void handleAcpSessionRoutes(
+        new URL(req.url ?? "/", `http://${req.headers.host ?? "127.0.0.1"}`),
+        req,
+        res,
+        harnessRegistry,
+        sessions
+      )
+    })
+    server.listen(0, "127.0.0.1")
+    await once(server, "listening")
+    const address = server.address() as AddressInfo
+    const response = await fetch(`http://127.0.0.1:${address.port}/api/acp/sessions`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ harnessId: harness.id }),
+    })
+
+    expect(response.status).toBe(502)
+    await expect(response.json()).resolves.toEqual({
+      error: "ACP agent could not start safely",
+    })
+  })
+
   it("streams typed output and preserves the owner and process across disconnect and project switch", async () => {
     const fixture = await createFixture("stream")
     const sessionId = await startSession(fixture.origin, fixture.harness.id)

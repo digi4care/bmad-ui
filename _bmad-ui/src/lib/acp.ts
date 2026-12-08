@@ -59,7 +59,13 @@ export function buildAcpChatItems(events: AcpSessionEvent[]): AcpChatItem[] {
       case "prompt_sent": {
         closeAssistant()
         const message = typeof event.message === "string" ? event.message : ""
-        items.push({ id: `user-${seq}`, kind: "user", text: message, tone: null, toolCallId: null })
+        items.push({
+          id: `user-${seq}`,
+          kind: "user",
+          text: message,
+          tone: null,
+          toolCallId: null,
+        })
         break
       }
       case "agent_message_chunk": {
