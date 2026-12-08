@@ -1,8 +1,8 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { createRootRoute, Link, Outlet, useLocation, useNavigate } from "@tanstack/react-router"
 import { useCallback, useRef, useState } from "react"
+import { type AcpSessionState, readAcpError, requestAcpComposerFocus } from "../lib/acp"
 import { apiFetch, ensureBrowserSession } from "../lib/api"
-import { readAcpError, requestAcpComposerFocus, type AcpSessionState } from "../lib/acp"
 import { apiUrl, IS_GLOBAL_APP, IS_LOCAL_MODE, PROD_DISABLED_TITLE } from "../lib/mode"
 import type { AnalyticsResponse, SessionAnalytics } from "../types"
 
@@ -674,7 +674,9 @@ function RootLayout() {
 
           {/* Setup */}
           <Link
-            className={`sidebar-link sidebar-link-section ${isSetupActive ? "is-section-active" : ""}`}
+            className={`sidebar-link sidebar-link-section ${
+              isSetupActive ? "is-section-active" : ""
+            }`}
             to="/setup"
           >
             Setup
@@ -682,7 +684,9 @@ function RootLayout() {
 
           {/* Board */}
           <Link
-            className={`sidebar-link sidebar-link-section ${isBoardActive ? "is-section-active" : ""}`}
+            className={`sidebar-link sidebar-link-section ${
+              isBoardActive ? "is-section-active" : ""
+            }`}
             to="/board"
           >
             Board
@@ -690,7 +694,9 @@ function RootLayout() {
 
           {/* Documentation */}
           <Link
-            className={`sidebar-link sidebar-link-section ${isDocsActive ? "is-section-active" : ""}`}
+            className={`sidebar-link sidebar-link-section ${
+              isDocsActive ? "is-section-active" : ""
+            }`}
             to="/docs"
           >
             Documentation
@@ -698,7 +704,9 @@ function RootLayout() {
 
           {/* Agents */}
           <Link
-            className={`sidebar-link sidebar-link-section ${isAgentsActive ? "is-section-active" : ""}`}
+            className={`sidebar-link sidebar-link-section ${
+              isAgentsActive ? "is-section-active" : ""
+            }`}
             to="/agents"
           >
             Agents

@@ -72,8 +72,8 @@ export async function handleAcpSessionRoutes(
     try {
       const state = await sessions.start(harness, projectRoot)
       sendJson(res, 201, { sessionId: state.id, session: state })
-    } catch (error) {
-      sendJson(res, 502, { error: error instanceof Error ? error.message : String(error) })
+    } catch {
+      sendJson(res, 502, { error: "ACP agent could not start safely" })
     }
     return true
   }
