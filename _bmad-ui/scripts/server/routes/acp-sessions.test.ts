@@ -1,5 +1,5 @@
 import { once } from "node:events"
-import { mkdir, mkdtemp, readFile, readdir, rm } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises"
 import { type AddressInfo, createServer } from "node:http"
 import { tmpdir } from "node:os"
 import path from "node:path"
@@ -19,7 +19,7 @@ const temporaryRoots: string[] = []
 let server: ReturnType<typeof createServer> | null = null
 
 async function createFixture(
-  mode: "stream" | "cancel" | "prompt-error",
+  mode: "stream" | "cancel" | "prompt-error" | "connection-close",
   initialSessionManager: AcpSessionManager = acpSessionManager
 ) {
   const root = await mkdtemp(path.join(tmpdir(), "bmad-ui-acp-session-"))
@@ -27,6 +27,7 @@ async function createFixture(
   const projectRoot = path.join(root, "project")
   const otherProjectRoot = path.join(root, "other-project")
   const capturePath = path.join(root, "agent-request.json")
+  const closeSignalPath = `${capturePath}.close`
   await Promise.all([mkdir(projectRoot), mkdir(otherProjectRoot)])
   const projectRegistry = new ProjectRegistry({ dataDir: path.join(root, "data") })
   await projectRegistry.open(projectRoot)
@@ -57,11 +58,14 @@ async function createFixture(
   let sessionManager = initialSessionManager
   server = createServer((req, res) => {
     const requestUrl = new URL(req.url ?? "/", `http://${req.headers.host ?? "127.0.0.1"}`)
-    void handleAcpSessionRoutes(requestUrl, req, res, harnessRegistry, sessionManager).then((handled) => {
-      if (!handled) {
-        return handleApiRequest(requestUrl, req, res, { harnessRegistry, projectRegistry })
+    void (async () => {
+      if (
+        await handleAcpSessionRoutes(requestUrl, req, res, harnessRegistry, sessionManager)
+      ) {
+        return
       }
-    })
+      await handleApiRequest(requestUrl, req, res, { harnessRegistry, projectRegistry })
+    })()
   })
   server.listen(0, "127.0.0.1")
   await once(server, "listening")
@@ -71,6 +75,7 @@ async function createFixture(
     projectRoot,
     otherProjectRoot,
     capturePath,
+    closeSignalPath,
     harness,
     origin: `http://127.0.0.1:${address.port}`,
     setSessionManager(manager: AcpSessionManager) {
@@ -173,6 +178,19 @@ async function expectProcessTreeStopped(pid: number) {
   while (Date.now() < deadline && isProcessTreeAlive(pid)) await delay(25)
   expect(isProcessTreeAlive(pid), `fake ACP process tree ${pid} must be gone`).toBe(false)
 }
+async function waitForChildCleanup(pid: number, sessions: AcpSessionManager = acpSessionManager) {
+  const deadline = Date.now() + 3_000
+  while (Date.now() < deadline) {
+    const tracked = sessions.processChildren().some((child) => child.pid === pid)
+    const alive = isProcessTreeAlive(pid)
+    if (!tracked && !alive) return { tracked, alive }
+    await delay(25)
+  }
+  return {
+    tracked: sessions.processChildren().some((child) => child.pid === pid),
+    alive: isProcessTreeAlive(pid),
+  }
+}
 
 async function stopChildAndCheckExit(pid: number) {
   const child = acpSessionManager.processChildren().find((candidate) => candidate.pid === pid)
@@ -216,6 +234,54 @@ afterEach(async () => {
 
 
 describe("ACP session API", () => {
+
+  it("fails and stops an ACP child when its protocol connection closes", async () => {
+    const sessions = new AcpSessionManager()
+    const fixture = await createFixture("connection-close", sessions)
+    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
+    let pid: number | undefined
+    try {
+      const sessionId = await startSession(fixture.origin, fixture.harness.id)
+      const eventsResponse = await fetch(
+        `${fixture.origin}/api/acp/sessions/${encodeURIComponent(sessionId)}/events`
+      )
+      reader = eventsResponse.body?.getReader()
+      expect(eventsResponse.status).toBe(200)
+      if (!reader) throw new Error("ACP event stream did not have a response body")
+      const nextEvent = createEventReader(reader)
+      expect(await nextEventWithin(nextEvent)).toMatchObject({
+        type: "session_status",
+        status: "active",
+      })
+
+      const capture = await waitForCapture(fixture.capturePath, (value) => Number.isInteger(value.pid))
+      pid = capture.pid
+      expect(isProcessTreeAlive(pid)).toBe(true)
+      expect(sessions.processChildren().some((child) => child.pid === pid)).toBe(true)
+      await writeFile(fixture.closeSignalPath, "close")
+
+      expect(await nextEventWithin(nextEvent)).toMatchObject({
+        type: "session_error",
+        message: "ACP connection closed unexpectedly",
+      })
+      const snapshotResponse = await fetch(
+        `${fixture.origin}/api/acp/sessions/${encodeURIComponent(sessionId)}`
+      )
+      await expect(snapshotResponse.json()).resolves.toMatchObject({
+        session: {
+          id: sessionId,
+          status: "failed",
+          lastError: "ACP connection closed unexpectedly",
+        },
+      })
+      expect(await waitForChildCleanup(pid, sessions)).toEqual({ tracked: false, alive: false })
+    } finally {
+      await reader?.cancel().catch(() => undefined)
+      await sessions.shutdown()
+      if (pid !== undefined) await expectProcessTreeStopped(pid)
+    }
+  }, 10_000)
+
   it("does not expose internal ACP start errors", async () => {
     const root = await mkdtemp(path.join(tmpdir(), "bmad-ui-acp-session-error-"))
     temporaryRoots.push(root)
