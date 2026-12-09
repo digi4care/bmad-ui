@@ -328,9 +328,9 @@ export async function handleWorkflowRoutes(
       await writeFile(skipFilePath, "", "utf8")
       res.writeHead(200, { "Content-Type": "application/json" })
       res.end(JSON.stringify({ status: "skipped", stepId }))
-    } catch (skipError) {
+    } catch {
       res.writeHead(500, { "Content-Type": "application/json" })
-      res.end(JSON.stringify({ error: String(skipError) }))
+      res.end(JSON.stringify({ error: "Failed to skip workflow step." }))
     }
     return true
   }
@@ -351,9 +351,9 @@ export async function handleWorkflowRoutes(
       }
       res.writeHead(200, { "Content-Type": "application/json" })
       res.end(JSON.stringify({ status: "unskipped", stepId }))
-    } catch (unskipError) {
+    } catch {
       res.writeHead(500, { "Content-Type": "application/json" })
-      res.end(JSON.stringify({ error: String(unskipError) }))
+      res.end(JSON.stringify({ error: "Failed to unskip workflow step." }))
     }
     return true
   }
@@ -370,9 +370,9 @@ export async function handleWorkflowRoutes(
         : []
       res.writeHead(200, { "Content-Type": "application/json" })
       res.end(JSON.stringify(files))
-    } catch (filesError) {
+    } catch {
       res.writeHead(500, { "Content-Type": "application/json" })
-      res.end(JSON.stringify({ error: String(filesError) }))
+      res.end(JSON.stringify({ error: "Failed to list artifact files." }))
     }
     return true
   }
@@ -390,9 +390,9 @@ export async function handleWorkflowRoutes(
       }
       res.writeHead(200, { "Content-Type": "application/json" })
       res.end(JSON.stringify(payload))
-    } catch (stepError) {
+    } catch {
       res.writeHead(500, { "Content-Type": "application/json" })
-      res.end(JSON.stringify({ error: String(stepError) }))
+      res.end(JSON.stringify({ error: "Failed to load workflow step details." }))
     }
     return true
   }
@@ -548,9 +548,9 @@ export async function handleWorkflowRoutes(
         session.model = reportedModel || "Unavailable"
         runningAcpWorkflowSessions.add(session.id)
         await upsertAnalyticsSession(sessionToAnalyticsUpdate(session))
-      } catch (startError) {
+      } catch {
         session.status = "failed"
-        session.error = `Failed to start session: ${String(startError)}`
+        session.error = "Failed to start session."
         session.endedAt = new Date().toISOString()
         await upsertAnalyticsSession(sessionToAnalyticsUpdate(session))
         res.writeHead(500, { "Content-Type": "application/json" })
@@ -561,9 +561,9 @@ export async function handleWorkflowRoutes(
 
       res.writeHead(202, { "Content-Type": "application/json" })
       res.end(JSON.stringify({ status: "started", sessionId }))
-      } catch (runSkillError) {
+      } catch {
         res.writeHead(500, { "Content-Type": "application/json" })
-        res.end(JSON.stringify({ error: String(runSkillError) }))
+        res.end(JSON.stringify({ error: "Failed to run workflow skill." }))
       }
     })
     return true

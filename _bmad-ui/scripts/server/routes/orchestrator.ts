@@ -54,9 +54,9 @@ export async function handleOrchestratorRoutes(
     try {
       const rawBody = await parseJsonBody<unknown>(req)
       body = orchestratorRunSchema.parse(rawBody)
-    } catch (orchestratorRunError) {
+    } catch {
       res.writeHead(400, { "Content-Type": "application/json" })
-      res.end(JSON.stringify({ error: String(orchestratorRunError) }))
+      res.end(JSON.stringify({ error: "Invalid orchestrator run request." }))
       return true
     }
     const skill = body.skill?.trim()
@@ -83,9 +83,9 @@ export async function handleOrchestratorRoutes(
         if (!enabled) throw new Error("No enabled ACP harness")
         harness = await (registry as any).getRuntimeConfig(enabled.id)
       }
-    } catch (harnessError) {
+    } catch {
       res.writeHead(400, { "Content-Type": "application/json" })
-      res.end(JSON.stringify({ error: String(harnessError) }))
+      res.end(JSON.stringify({ error: "Could not load ACP harness configuration." }))
       return true
     }
 
@@ -98,9 +98,9 @@ export async function handleOrchestratorRoutes(
       res.writeHead(202, { "Content-Type": "application/json" })
       res.end(JSON.stringify({ status: "planned", sessionId: session.id }))
       return true
-    } catch (dispatchError) {
+    } catch {
       res.writeHead(500, { "Content-Type": "application/json" })
-      res.end(JSON.stringify({ error: String(dispatchError) }))
+      res.end(JSON.stringify({ error: "Could not start orchestrator session." }))
       return true
     }
   }
@@ -128,13 +128,13 @@ export async function handleOrchestratorRoutes(
         acpSessionManager.enqueuePrompt(bridge.runningOrchestratorAcpSessionId, message)
         res.writeHead(202, { "Content-Type": "application/json" })
         res.end(JSON.stringify({ status: "sent" }))
-      } catch (enqueueError) {
+      } catch {
         res.writeHead(409, { "Content-Type": "application/json" })
-        res.end(JSON.stringify({ error: String(enqueueError) }))
+        res.end(JSON.stringify({ error: "Could not send input to orchestrator." }))
       }
-    } catch (orchestratorInputError) {
+    } catch {
       res.writeHead(500, { "Content-Type": "application/json" })
-      res.end(JSON.stringify({ error: String(orchestratorInputError) }))
+      res.end(JSON.stringify({ error: "Could not process orchestrator input." }))
     }
     return true
   }
@@ -214,9 +214,9 @@ export async function handleOrchestratorRoutes(
         res.writeHead(202, { "Content-Type": "application/json" })
         res.end(JSON.stringify({ status: "queued", stage, skillName, sessionId }))
       })
-    } catch (stageRunError) {
+    } catch {
       res.writeHead(500, { "Content-Type": "application/json" })
-      res.end(JSON.stringify({ error: String(stageRunError) }))
+      res.end(JSON.stringify({ error: "Could not queue orchestrator stage." }))
     }
     return true
   }

@@ -3,7 +3,8 @@ import type { IncomingMessage, ServerResponse } from "node:http"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { Readable } from "node:stream"
-import { afterEach, describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
+import { setRunningOrchestratorAcpSessionId } from "../acp-workflow-bridge.ts"
 import { acpSessionManager } from "../acp-session-manager.ts"
 import { setActiveProjectRoot } from "../project-context.ts"
 import { withProjectTransition } from "../project-registry.ts"
@@ -305,6 +306,133 @@ describe("orchestrator run endpoint", () => {
     }
   }, 10_000)
 })
+describe("orchestrator error responses", () => {
+  it("does not return Zod validation details for invalid run input", async () => {
+    const fixture = await createAcpFixture()
+    const result = await callApi(
+      "POST",
+      "/api/orchestrator/run",
+      { skill: { privateSchemaInput: "schema-private-marker" } },
+      fixture.registry
+    )
+
+    expect(result.statusCode).toBe(400)
+    const { error } = result.json()
+    expect(result.json()).toEqual({ error: expect.any(String) })
+    expect(error).not.toMatch(/ZodError|expected string|received object|schema-private-marker/i)
+  })
+
+  it("does not return harness registry exception details", async () => {
+    const fixture = await createAcpFixture()
+    const privateMessage = "private harness exception marker"
+    const privateStackFrame = "private-harness-stack-marker"
+    const failure = new Error(privateMessage)
+    failure.stack = `${failure.name}: ${privateMessage}\n    at ${privateStackFrame}`
+    const failingRegistry: HarnessRegistryPort = {
+      ...fixture.registry,
+      getRuntimeConfig: async () => {
+        throw failure
+      },
+    }
+
+    const result = await callApi(
+      "POST",
+      "/api/orchestrator/run",
+      { harnessId: "private-harness", prompt: "start" },
+      failingRegistry
+    )
+
+    expect(result.statusCode).toBe(400)
+    const { error } = result.json()
+    expect(result.json()).toEqual({ error: expect.any(String) })
+    expect(error).not.toContain(privateMessage)
+    expect(error).not.toContain(privateStackFrame)
+  })
+
+  it("does not return ACP dispatch exception details", async () => {
+    const fixture = await createAcpFixture()
+    const privateMessage = "private dispatch exception marker"
+    const privateStackFrame = "private-dispatch-stack-marker"
+    const failure = new Error(privateMessage)
+    failure.stack = `${failure.name}: ${privateMessage}\n    at ${privateStackFrame}`
+    const start = vi.spyOn(acpSessionManager, "start").mockRejectedValue(failure)
+
+    try {
+      const result = await callApi(
+        "POST",
+        "/api/orchestrator/run",
+        { prompt: "start" },
+        fixture.registry
+      )
+
+      expect(result.statusCode).toBe(500)
+      const { error } = result.json()
+      expect(result.json()).toEqual({ error: expect.any(String) })
+      expect(error).not.toContain(privateMessage)
+      expect(error).not.toContain(privateStackFrame)
+    } finally {
+      start.mockRestore()
+    }
+  })
+
+  it("does not return ACP enqueue exception details", async () => {
+    const fixture = await createAcpFixture()
+    setRunningOrchestratorAcpSessionId("missing-orchestrator-session")
+
+    try {
+      const result = await callApi(
+        "POST",
+        "/api/orchestrator/input",
+        { message: "follow up" },
+        fixture.registry
+      )
+
+      expect(result.statusCode).toBe(409)
+      const { error } = result.json()
+      expect(result.json()).toEqual({ error: expect.any(String) })
+      expect(error).not.toMatch(/AcpSessionNotFoundError|ACP session not found/i)
+    } finally {
+      setRunningOrchestratorAcpSessionId(null)
+    }
+  })
+})
+describe("orchestrator input error responses", () => {
+  it("does not return Zod validation details for invalid input messages", async () => {
+    const fixture = await createAcpFixture()
+    const result = await callApi(
+      "POST",
+      "/api/orchestrator/input",
+      { message: { privateSchemaInput: "input-schema-private-marker" } },
+      fixture.registry
+    )
+
+    expect(result.statusCode).toBe(500)
+    const { error } = result.json()
+    expect(result.json()).toEqual({ error: expect.any(String) })
+    expect(error).not.toMatch(/ZodError|expected string|received object|input-schema-private-marker/i)
+  })
+})
+
+describe("orchestrator run-stage error responses", () => {
+  it("does not return validation details for invalid stage-run input", async () => {
+    const fixture = await createAcpFixture()
+    const result = await callApi(
+      "POST",
+      "/api/orchestrator/run-stage",
+      { epicNumber: "run-stage-private-schema-marker" },
+      fixture.registry
+    )
+
+    expect(result.statusCode).toBe(500)
+    const { error } = result.json()
+    expect(result.json()).toEqual({ error: expect.any(String) })
+    expect(error).not.toMatch(
+      /ZodError|expected number|received string|run-stage-private-schema-marker/i
+    )
+  })
+})
+
+
 
 describe("workflow skill ACP dispatch", () => {
   it("sends the BMAD story prompt through the selected ACP", async () => {

@@ -92,6 +92,23 @@ describe("project Git automation setting", () => {
   })
 })
 
+describe("Git automation error responses", () => {
+  it("does not return run exception details for a missing session", async () => {
+    const { projectA } = await createProject("bmad-git-error-")
+    setActiveProjectRoot(projectA)
+
+    const result = await apiRequest(
+      "POST",
+      "/api/session/missing-git-automation-session/git-automation/run"
+    )
+
+    expect(result.statusCode).toBe(404)
+    const { error } = result.json()
+    expect(result.json()).toEqual({ error: expect.any(String) })
+    expect(error).not.toMatch(/Error|session not found/i)
+  })
+})
+
 async function installGitRecorder(root: string) {
   const binDirectory = path.join(root, "git-recorder-bin")
   const commandLog = path.join(root, "git-commands.log")
@@ -274,7 +291,22 @@ describe.skipIf(process.platform === "win32")("Git automation consent API", () =
         `/api/session/${encodeURIComponent(conflictSessionId)}/git-automation/run`
       )
       expect(run.statusCode).toBe(200)
-      expect(run.json()).toMatchObject({ status: "failed" })
+      const runBody = run.json()
+      expect(runBody).toMatchObject({ status: "failed", error: expect.any(String) })
+
+      const failedSummary = await apiRequest(
+        "GET",
+        `/api/session/${encodeURIComponent(conflictSessionId)}/git-automation`
+      )
+      expect(failedSummary.statusCode).toBe(200)
+      const gitAutomation = failedSummary.json().gitAutomation as Record<string, unknown>
+      expect(gitAutomation).toMatchObject({
+        status: "failed",
+        error: expect.any(String),
+      })
+      expect.soft(runBody.error).not.toMatch(/Command failed|CONFLICT|merge conflict/i)
+      expect.soft(gitAutomation.error).not.toMatch(/Command failed|CONFLICT|merge conflict/i)
+
       expect(run.json().summary).toMatch(/manual recovery/i)
 
       const commands = (await readFile(recorder.commandLog, "utf8")).trim().split(/\r?\n/)

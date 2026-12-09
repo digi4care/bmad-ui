@@ -60,7 +60,7 @@ export async function handleApiRequest(
       } catch (error) {
         if (!(error instanceof BrowserSessionCapacityError)) throw error
         res.writeHead(503, { "Cache-Control": "no-store", "Content-Type": "application/json" })
-        res.end(JSON.stringify({ error: error.message }))
+        res.end(JSON.stringify({ error: "Browser session capacity reached" }))
       }
       return true
     }
@@ -113,10 +113,10 @@ export function attachApi(server: ViteDevServer): void {
     }
 
     const requestUrl = new URL(req.url, "http://localhost")
-    void handleApiRequest(requestUrl, req, res).catch((error) => {
+    void handleApiRequest(requestUrl, req, res).catch(() => {
       if (res.headersSent) return
       res.writeHead(500, { "Content-Type": "application/json" })
-      res.end(JSON.stringify({ error: String(error) }))
+      res.end(JSON.stringify({ error: "Internal server error." }))
     })
   })
 }

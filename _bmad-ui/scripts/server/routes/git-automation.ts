@@ -61,11 +61,11 @@ export async function runGitAutomationForSession(sessionId: string): Promise<{ s
     const ga = { enabled: true, status: "done", summary, canRun: false, canSkip: false, error: null }
     await updateSessionGitAutomation(sessionId, ga)
     return { status: "done", summary }
-  } catch (error) {
+  } catch {
     // Conflict or failure: do not abort merge or run any further Git commands.
     // Leave worktree and branch intact for manual recovery.
     const summary = `Git automation failed for ${branch}; worktree and branch preserved for manual recovery.`
-    const ga = { enabled: true, status: "failed", summary, canRun: false, canSkip: false, error: String(error) }
+    const ga = { enabled: true, status: "failed", summary, canRun: false, canSkip: false, error: "Git automation failed." }
     await updateSessionGitAutomation(sessionId, ga)
     return { status: "failed", summary, error: ga.error }
   }
@@ -117,9 +117,9 @@ export async function handleGitAutomationRoutes(
       const result = await runGitAutomationForSession(sessionId)
       res.writeHead(200, { "Content-Type": "application/json" })
       res.end(JSON.stringify(result))
-    } catch (e) {
+    } catch {
       res.writeHead(404, { "Content-Type": "application/json" })
-      res.end(JSON.stringify({ error: String(e) }))
+      res.end(JSON.stringify({ error: "Could not run Git automation for this session." }))
     }
     return true
   }

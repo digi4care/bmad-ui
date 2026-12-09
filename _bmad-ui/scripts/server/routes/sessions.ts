@@ -57,9 +57,9 @@ export async function handleSessionRoutes(
       }
       res.writeHead(200, { "Content-Type": "application/json" })
       res.end(JSON.stringify(payload))
-    } catch (sessionError) {
+    } catch {
       res.writeHead(500, { "Content-Type": "application/json" })
-      res.end(JSON.stringify({ error: String(sessionError) }))
+      res.end(JSON.stringify({ error: "Failed to load session details." }))
     }
     return true
   }
@@ -95,8 +95,8 @@ export async function handleSessionRoutes(
           lastPayload = nextPayload
           res.write(`data: ${nextPayload}\n\n`)
         }
-      } catch (error) {
-        res.write(`event: error\ndata: ${JSON.stringify({ error: String(error) })}\n\n`)
+      } catch {
+        res.write(`event: error\ndata: ${JSON.stringify({ error: "Failed to load session events." })}\n\n`)
       }
     }
 
@@ -184,9 +184,9 @@ export async function handleSessionRoutes(
             const reportedModel = typeof currentValue === "string" ? currentValue.trim() : ""
             if (reportedModel) session.model = reportedModel
             await upsertAnalyticsSession(sessionToAnalyticsUpdate(session))
-          } catch (restartError) {
+          } catch {
             session.status = "failed"
-            session.error = `Failed to restart session: ${String(restartError)}`
+            session.error = "Failed to restart session."
             session.endedAt = new Date().toISOString()
             await upsertAnalyticsSession(sessionToAnalyticsUpdate(session))
             res.writeHead(500, { "Content-Type": "application/json" })
@@ -218,9 +218,9 @@ export async function handleSessionRoutes(
           try {
             const { acpSessionManager } = await import("../acp-session-manager.ts")
             acpSessionManager.enqueuePrompt(session.acpSessionId, message)
-          } catch (enqueueError) {
+          } catch {
             session.status = "failed"
-            session.error = `Failed to send follow-up: ${String(enqueueError)}`
+            session.error = "Failed to send follow-up."
             await upsertAnalyticsSession(sessionToAnalyticsUpdate(session))
             res.writeHead(500, { "Content-Type": "application/json" })
             res.end(JSON.stringify({ error: session.error }))
@@ -235,9 +235,9 @@ export async function handleSessionRoutes(
         res.writeHead(202, { "Content-Type": "application/json" })
         res.end(JSON.stringify({ status: "sent", message: userMessage }))
       })
-    } catch (sessionInputError) {
+    } catch {
       res.writeHead(500, { "Content-Type": "application/json" })
-      res.end(JSON.stringify({ error: String(sessionInputError) }))
+      res.end(JSON.stringify({ error: "Failed to process session input." }))
     }
     return true
   }
@@ -309,9 +309,9 @@ export async function handleSessionRoutes(
           session.model = reportedModel || "Unavailable"
           runningAcpWorkflowSessions.add(session.id)
           await upsertAnalyticsSession(sessionToAnalyticsUpdate(session))
-        } catch (worktreeError) {
+        } catch {
           session.status = "failed"
-          session.error = `Failed to start session: ${String(worktreeError)}`
+          session.error = "Failed to start session."
           session.endedAt = new Date().toISOString()
           await upsertAnalyticsSession(sessionToAnalyticsUpdate(session))
           res.writeHead(500, { "Content-Type": "application/json" })
@@ -322,9 +322,9 @@ export async function handleSessionRoutes(
         res.writeHead(202, { "Content-Type": "application/json" })
         res.end(JSON.stringify({ status: "started", sessionId }))
       })
-    } catch (sessionStartError) {
+    } catch {
       res.writeHead(500, { "Content-Type": "application/json" })
-      res.end(JSON.stringify({ error: String(sessionStartError) }))
+      res.end(JSON.stringify({ error: "Failed to start session." }))
     }
     return true
   }
@@ -371,9 +371,9 @@ export async function handleSessionRoutes(
         res.writeHead(200, { "Content-Type": "application/json" })
         res.end(JSON.stringify({ status: "aborted", sessionId }))
       })
-    } catch (sessionAbortError) {
+    } catch {
       res.writeHead(500, { "Content-Type": "application/json" })
-      res.end(JSON.stringify({ error: String(sessionAbortError) }))
+      res.end(JSON.stringify({ error: "Failed to abort session." }))
     }
     return true
   }
