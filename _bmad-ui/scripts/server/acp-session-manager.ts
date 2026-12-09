@@ -398,13 +398,20 @@ export class AcpSessionManager {
     this.endSubscribers(session)
   }
 
-  private handleConnectionClosed(session: SessionRuntime): void {
+  private async handleConnectionClosed(session: SessionRuntime): Promise<void> {
     if (session.state.status !== "active" && session.state.status !== "starting") return
     session.state.status = "failed"
     session.state.endedAt = new Date().toISOString()
     session.state.lastError = "ACP connection closed unexpectedly"
     this.appendEvent(session, { type: "session_error", message: session.state.lastError })
     this.endSubscribers(session)
+    if (session.child.exitCode === null && session.child.signalCode === null) {
+      await stopRuntimeProcessTrees(
+        [session.child],
+        CHILD_STOP_TIMEOUT_MS,
+        CHILD_FORCE_STOP_TIMEOUT_MS
+      )
+    }
   }
 
   private appendEvent(session: SessionRuntime, fields: Record<string, unknown>): void {

@@ -1,10 +1,10 @@
 import { once } from "node:events"
-import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { type AddressInfo, createServer } from "node:http"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
-import { acpSessionManager, type AcpSessionManager } from "../acp-session-manager.ts"
+import { AcpSessionManager, acpSessionManager } from "../acp-session-manager.ts"
 import { checkHarnessConnection } from "../harness-connection.ts"
 import { setActiveProjectRoot } from "../project-context.ts"
 import { ProjectRegistry } from "../project-registry.ts"
@@ -17,12 +17,16 @@ import type { HarnessRegistryPort } from "./harnesses.ts"
 const temporaryRoots: string[] = []
 let server: ReturnType<typeof createServer> | null = null
 
-async function createFixture(mode: "stream" | "cancel" | "prompt-error") {
+async function createFixture(
+  mode: "stream" | "cancel" | "prompt-error" | "connection-close",
+  sessions?: AcpSessionManager
+) {
   const root = await mkdtemp(path.join(tmpdir(), "bmad-ui-acp-session-"))
   temporaryRoots.push(root)
   const projectRoot = path.join(root, "project")
   const otherProjectRoot = path.join(root, "other-project")
   const capturePath = path.join(root, "agent-request.json")
+  const closeSignalPath = `${capturePath}.close`
   await Promise.all([mkdir(projectRoot), mkdir(otherProjectRoot)])
   const projectRegistry = new ProjectRegistry({ dataDir: path.join(root, "data") })
   await projectRegistry.open(projectRoot)
@@ -51,17 +55,26 @@ async function createFixture(mode: "stream" | "cancel" | "prompt-error") {
   expect(await checkHarnessConnection(harness, projectRoot, 5_000)).toMatchObject({ ok: true })
   setActiveProjectRoot(projectRoot)
   server = createServer((req, res) => {
-    void handleApiRequest(
-      new URL(req.url ?? "/", `http://${req.headers.host ?? "127.0.0.1"}`),
-      req,
-      res,
-      { harnessRegistry, projectRegistry }
-    )
+    const requestUrl = new URL(req.url ?? "/", `http://${req.headers.host ?? "127.0.0.1"}`)
+    void (async () => {
+      if (sessions && (await handleAcpSessionRoutes(requestUrl, req, res, harnessRegistry, sessions))) {
+        return
+      }
+      await handleApiRequest(requestUrl, req, res, { harnessRegistry, projectRegistry })
+    })()
   })
   server.listen(0, "127.0.0.1")
   await once(server, "listening")
   const address = server.address() as AddressInfo
-  return { root, projectRoot, otherProjectRoot, capturePath, harness, origin: `http://127.0.0.1:${address.port}` }
+  return {
+    root,
+    projectRoot,
+    otherProjectRoot,
+    capturePath,
+    closeSignalPath,
+    harness,
+    origin: `http://127.0.0.1:${address.port}`,
+  }
 }
 
 async function startSession(origin: string, harnessId: string) {
@@ -158,6 +171,19 @@ async function expectProcessTreeStopped(pid: number) {
   while (Date.now() < deadline && isProcessTreeAlive(pid)) await delay(25)
   expect(isProcessTreeAlive(pid), `fake ACP process tree ${pid} must be gone`).toBe(false)
 }
+async function waitForChildCleanup(pid: number, sessions: AcpSessionManager = acpSessionManager) {
+  const deadline = Date.now() + 3_000
+  while (Date.now() < deadline) {
+    const tracked = sessions.processChildren().some((child) => child.pid === pid)
+    const alive = isProcessTreeAlive(pid)
+    if (!tracked && !alive) return { tracked, alive }
+    await delay(25)
+  }
+  return {
+    tracked: sessions.processChildren().some((child) => child.pid === pid),
+    alive: isProcessTreeAlive(pid),
+  }
+}
 
 async function stopChildAndCheckExit(pid: number) {
   const child = acpSessionManager.processChildren().find((candidate) => candidate.pid === pid)
@@ -185,6 +211,54 @@ afterEach(async () => {
 
 
 describe("ACP session API", () => {
+
+  it("fails and stops an ACP child when its protocol connection closes", async () => {
+    const sessions = new AcpSessionManager()
+    const fixture = await createFixture("connection-close", sessions)
+    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
+    let pid: number | undefined
+    try {
+      const sessionId = await startSession(fixture.origin, fixture.harness.id)
+      const eventsResponse = await fetch(
+        `${fixture.origin}/api/acp/sessions/${encodeURIComponent(sessionId)}/events`
+      )
+      reader = eventsResponse.body?.getReader()
+      expect(eventsResponse.status).toBe(200)
+      if (!reader) throw new Error("ACP event stream did not have a response body")
+      const nextEvent = createEventReader(reader)
+      expect(await nextEventWithin(nextEvent)).toMatchObject({
+        type: "session_status",
+        status: "active",
+      })
+
+      const capture = await waitForCapture(fixture.capturePath, (value) => Number.isInteger(value.pid))
+      pid = capture.pid
+      expect(isProcessTreeAlive(pid)).toBe(true)
+      expect(sessions.processChildren().some((child) => child.pid === pid)).toBe(true)
+      await writeFile(fixture.closeSignalPath, "close")
+
+      expect(await nextEventWithin(nextEvent)).toMatchObject({
+        type: "session_error",
+        message: "ACP connection closed unexpectedly",
+      })
+      const snapshotResponse = await fetch(
+        `${fixture.origin}/api/acp/sessions/${encodeURIComponent(sessionId)}`
+      )
+      await expect(snapshotResponse.json()).resolves.toMatchObject({
+        session: {
+          id: sessionId,
+          status: "failed",
+          lastError: "ACP connection closed unexpectedly",
+        },
+      })
+      expect(await waitForChildCleanup(pid, sessions)).toEqual({ tracked: false, alive: false })
+    } finally {
+      await reader?.cancel().catch(() => undefined)
+      await sessions.shutdown()
+      if (pid !== undefined) await expectProcessTreeStopped(pid)
+    }
+  }, 10_000)
+
   it("does not expose internal ACP start errors", async () => {
     const root = await mkdtemp(path.join(tmpdir(), "bmad-ui-acp-session-error-"))
     temporaryRoots.push(root)
