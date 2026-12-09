@@ -37,15 +37,9 @@ All commands run from `_bmad-ui`:
 | `pnpm run check:lint` | Biome linting and formatting checks |
 | `pnpm run check:types` | TypeScript type check |
 | `pnpm run check:tests` | Vitest + Node session-lifecycle tests |
-| `pnpm run check:e2e` | Playwright end-to-end tests |
+| `pnpm run check:e2e` | Playwright end-to-end tests, run in a Playwright container through Node.js Testcontainers |
 
-Before the first end-to-end test run, install the Playwright browser binaries:
-
-```bash
-pnpm exec playwright install
-```
-
-On Linux, if Playwright reports missing system dependencies, install them with `pnpm exec playwright install --with-deps`.
+End-to-end tests require Docker. Testcontainers automatically builds the runner image from `_bmad-ui/scripts/playwright-image/Dockerfile` when `pnpm run check:e2e` runs, so no separate manual image build is needed. The image derives from the pinned Playwright 1.65.2 Noble image, includes `build-essential` and Python, and bundles Node v24.24.0 with SHA-256 verification so optional native dependencies can compile inside the container. No host browser binaries or system dependencies need to be installed.
 
 ## Quality Checks
 
@@ -66,7 +60,7 @@ CI enforces the same checks. Code style conventions:
 ## Testing
 
 - `pnpm run check:tests` runs Vitest (`--passWithNoTests`) and the Node session-lifecycle test.
-- End-to-end tests run with Playwright via `pnpm run check:e2e`. After installing dependencies, install Chromium with `pnpm exec playwright install chromium` before running this command.
+- End-to-end tests run with Playwright via `pnpm run check:e2e` in the Node.js Testcontainers Playwright image; Docker is required. With no arguments, it runs the default and `@global-app` modes. To run a focused group, use `pnpm run check:e2e -- --grep 'Workflow actions — Plan all stories'`; supplied arguments run a single filtered default-mode invocation. These tests use fixture-backed intercepted APIs, so they check the UI and requests against controlled responses rather than testing integration with a live server.
 
 ## Updating Dependencies
 
