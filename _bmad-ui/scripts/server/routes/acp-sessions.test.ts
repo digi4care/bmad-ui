@@ -1,5 +1,5 @@
 import { once } from "node:events"
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises"
 import { type AddressInfo, createServer } from "node:http"
 import { tmpdir } from "node:os"
 import path from "node:path"
@@ -8,6 +8,7 @@ import { AcpSessionManager, acpSessionManager } from "../acp-session-manager.ts"
 import { checkHarnessConnection } from "../harness-connection.ts"
 import { setActiveProjectRoot } from "../project-context.ts"
 import { ProjectRegistry } from "../project-registry.ts"
+import { resolveProjectDataDirectory } from "../platform-paths.ts"
 import type { HarnessRuntimeConfig } from "../harness-registry.ts"
 import { fakeAcpAgentScript } from "../runtime/acp-test-agent.ts"
 import { handleAcpSessionRoutes } from "./acp-sessions.ts"
@@ -19,7 +20,7 @@ let server: ReturnType<typeof createServer> | null = null
 
 async function createFixture(
   mode: "stream" | "cancel" | "prompt-error" | "connection-close",
-  sessions?: AcpSessionManager
+  initialSessionManager: AcpSessionManager = acpSessionManager
 ) {
   const root = await mkdtemp(path.join(tmpdir(), "bmad-ui-acp-session-"))
   temporaryRoots.push(root)
@@ -54,10 +55,13 @@ async function createFixture(
 
   expect(await checkHarnessConnection(harness, projectRoot, 5_000)).toMatchObject({ ok: true })
   setActiveProjectRoot(projectRoot)
+  let sessionManager = initialSessionManager
   server = createServer((req, res) => {
     const requestUrl = new URL(req.url ?? "/", `http://${req.headers.host ?? "127.0.0.1"}`)
     void (async () => {
-      if (sessions && (await handleAcpSessionRoutes(requestUrl, req, res, harnessRegistry, sessions))) {
+      if (
+        await handleAcpSessionRoutes(requestUrl, req, res, harnessRegistry, sessionManager)
+      ) {
         return
       }
       await handleApiRequest(requestUrl, req, res, { harnessRegistry, projectRegistry })
@@ -74,6 +78,9 @@ async function createFixture(
     closeSignalPath,
     harness,
     origin: `http://127.0.0.1:${address.port}`,
+    setSessionManager(manager: AcpSessionManager) {
+      sessionManager = manager
+    },
   }
 }
 
@@ -196,6 +203,22 @@ async function stopChildAndCheckExit(pid: number) {
 async function readCapture(capturePath: string): Promise<FakeAgentCapture> {
   return JSON.parse(await readFile(capturePath, "utf8")) as FakeAgentCapture
 }
+async function readFilesRecursively(directory: string): Promise<string[]> {
+  const entries = await readdir(directory, { withFileTypes: true }).catch((error: unknown) => {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return []
+    throw error
+  })
+  const contents = await Promise.all(
+    entries.map(async (entry) => {
+      const entryPath = path.join(directory, entry.name)
+      if (entry.isDirectory()) return readFilesRecursively(entryPath)
+      if (entry.isFile()) return [await readFile(entryPath, "utf8")]
+      return []
+    })
+  )
+  return contents.flat()
+}
+
 
 afterEach(async () => {
   await acpSessionManager.shutdown()
@@ -559,6 +582,117 @@ describe("ACP session API", () => {
       await stopChildAndCheckExit(pid)
     } finally {
       await reader?.cancel().catch(() => undefined)
+    }
+  }, 10_000)
+  it("restores session metadata and prior events from project user data after restart", async () => {
+    const previousXdgDataHome = process.env.XDG_DATA_HOME
+    const userDataHome = await mkdtemp(path.join(tmpdir(), "bmad-ui-acp-user-data-"))
+    temporaryRoots.push(userDataHome)
+    process.env.XDG_DATA_HOME = userDataHome
+
+    const firstManager = new AcpSessionManager()
+    const restartedManager = new AcpSessionManager()
+    try {
+      const fixture = await createFixture("stream", firstManager)
+      const sessionId = await startSession(fixture.origin, fixture.harness.id)
+      const eventsResponse = await fetch(
+        `${fixture.origin}/api/acp/sessions/${encodeURIComponent(sessionId)}/events`
+      )
+      const reader = eventsResponse.body?.getReader()
+      try {
+        expect(eventsResponse.status).toBe(200)
+        if (!reader) throw new Error("ACP event stream did not have a response body")
+        const nextEvent = createEventReader(reader)
+        expect(await nextEventWithin(nextEvent)).toMatchObject({
+          seq: 0,
+          type: "session_status",
+          status: "active",
+        })
+
+        const promptResponse = await fetch(
+          `${fixture.origin}/api/acp/sessions/${encodeURIComponent(sessionId)}/prompt`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ message: "Say hello" }),
+          }
+        )
+        expect(promptResponse.status).toBe(202)
+        const promptedEvents = [
+          await nextEventWithin(nextEvent),
+          await nextEventWithin(nextEvent),
+          await nextEventWithin(nextEvent),
+          await nextEventWithin(nextEvent),
+        ]
+        expect(promptedEvents.map((event) => event.type)).toEqual([
+          "prompt_sent",
+          "agent_message_chunk",
+          "agent_message_chunk",
+          "prompt_completed",
+        ])
+      } finally {
+        await reader?.cancel()
+      }
+
+      await firstManager.shutdown()
+      fixture.setSessionManager(restartedManager)
+      setActiveProjectRoot(fixture.projectRoot)
+
+      const sessionsResponse = await fetch(`${fixture.origin}/api/acp/sessions`)
+      const sessionsPayload = (await sessionsResponse.json()) as {
+        sessions: Array<Record<string, unknown>>
+      }
+      const replayResponse = await fetch(
+        `${fixture.origin}/api/acp/sessions/${encodeURIComponent(sessionId)}/events`
+      )
+      let replayedEvents: Array<{ seq: number; type: string; [key: string]: unknown }> = []
+      let replayError: Record<string, unknown> | null = null
+      if (replayResponse.status === 200) {
+        const replayReader = replayResponse.body?.getReader()
+        try {
+          if (!replayReader) throw new Error("ACP replay stream did not have a response body")
+          const nextReplay = createEventReader(replayReader)
+          replayedEvents = [await nextEventWithin(nextReplay), await nextEventWithin(nextReplay)]
+        } finally {
+          await replayReader?.cancel()
+        }
+      } else {
+        replayError = (await replayResponse.json()) as Record<string, unknown>
+      }
+
+      const projectDataDirectory = resolveProjectDataDirectory(fixture.projectRoot)
+      const persistedContents = (await readFilesRecursively(projectDataDirectory)).join("\n")
+      expect(sessionsResponse.status).toBe(200)
+      expect({
+        sessions: sessionsPayload.sessions,
+        replayStatus: replayResponse.status,
+        replayedEvents,
+      }).toEqual({
+        sessions: expect.arrayContaining([
+          expect.objectContaining({
+            id: sessionId,
+            harnessId: fixture.harness.id,
+            harnessLabel: "Test ACP",
+            projectRoot: fixture.projectRoot,
+          }),
+        ]),
+        replayStatus: 200,
+        replayedEvents: expect.arrayContaining([
+          expect.objectContaining({ seq: 0, type: "session_status", status: "active" }),
+          expect.objectContaining({ seq: 1, type: "prompt_sent", message: "Say hello" }),
+        ]),
+      })
+      expect(path.dirname(path.dirname(projectDataDirectory))).toBe(
+        path.join(userDataHome, "bmad-ui")
+      )
+      expect(persistedContents).toContain(sessionId)
+      expect(persistedContents).toContain("prompt_sent")
+      expect(persistedContents).toContain("Say hello")
+      expect(await readdir(fixture.projectRoot)).toEqual([])
+    } finally {
+      await Promise.all([firstManager.shutdown(), restartedManager.shutdown()])
+      if (previousXdgDataHome === undefined) delete process.env.XDG_DATA_HOME
+      else process.env.XDG_DATA_HOME = previousXdgDataHome
     }
   }, 10_000)
 })

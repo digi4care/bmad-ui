@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
@@ -10,6 +10,30 @@ import {
   buildLogFromEvents,
   findAllCliEventsJsonl,
 } from "../logs/index.ts";
+import { getProjectPaths } from "../paths.ts";
+
+async function isInsideProjectData(filePath: string): Promise<boolean> {
+  if (!path.isAbsolute(filePath)) return false;
+  try {
+    const root = await realpath(getProjectPaths().projectDataDirectory);
+    let candidate: string;
+    try {
+      candidate = await realpath(filePath);
+    } catch {
+      const parent = await realpath(path.dirname(filePath));
+      candidate = path.join(parent, path.basename(filePath));
+    }
+    const relative = path.relative(root, candidate);
+    return (
+      relative !== "" &&
+      relative !== ".." &&
+      !relative.startsWith(`..${path.sep}`) &&
+      !path.isAbsolute(relative)
+    );
+  } catch {
+    return false;
+  }
+}
 
 export async function handleAnalyticsRoutes(
   requestUrl: URL,
@@ -49,6 +73,11 @@ export async function handleAnalyticsRoutes(
       let skipped = 0;
 
       for (const session of sessions) {
+        const logPath = session.logPath;
+        if (!logPath || !(await isInsideProjectData(logPath))) {
+          skipped += 1;
+          continue;
+        }
         const eventsPaths = await findAllCliEventsJsonl(
           session.sessionId,
           session.userMessages || [],
@@ -71,9 +100,9 @@ export async function handleAnalyticsRoutes(
           }
         }
 
-        if (parts.length > 0 && session.logPath) {
-          await mkdir(path.dirname(session.logPath), { recursive: true });
-          await writeFile(session.logPath, parts.join("\n\n"), "utf8");
+        if (parts.length > 0) {
+          await mkdir(path.dirname(logPath), { recursive: true });
+          await writeFile(logPath, parts.join("\n\n"), "utf8");
           regenerated += 1;
         } else {
           skipped += 1;

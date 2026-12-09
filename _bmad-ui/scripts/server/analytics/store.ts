@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs"
-import { mkdir, readdir, readFile, writeFile } from "node:fs/promises"
+import { mkdir, readdir, readFile, realpath, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { getProjectPaths } from "../paths.ts"
 import {
@@ -156,7 +156,13 @@ export async function parseRuntimeStateRobust(): Promise<RuntimeState | null> {
 export async function readAnalyticsStore(
   projectPaths: ReturnType<typeof getProjectPaths> = getProjectPaths()
 ): Promise<AnalyticsStore> {
-  const storePaths = getAnalyticsStorePaths(projectPaths).filter((candidatePath) =>
+  return readAnalyticsStoreFromPaths(getAnalyticsStorePaths(projectPaths))
+}
+
+async function readAnalyticsStoreFromPaths(
+  candidatePaths: string[]
+): Promise<AnalyticsStore> {
+  const storePaths = candidatePaths.filter((candidatePath) =>
     existsSync(candidatePath)
   )
   if (storePaths.length === 0) {
@@ -230,7 +236,7 @@ export async function upsertAnalyticsSession(
   update: Partial<SessionAnalyticsData> & { sessionId: string },
   projectPaths: ReturnType<typeof getProjectPaths> = getProjectPaths()
 ): Promise<void> {
-  const store = await readAnalyticsStore(projectPaths)
+  const store = await readAnalyticsStoreFromPaths([getAnalyticsStorePath(projectPaths)])
   const existing = store.sessions[update.sessionId] ?? {
     sessionId: update.sessionId,
     storyId: null,
@@ -313,13 +319,32 @@ export async function persistSessionAnalytics(
   }
 }
 
+async function isPathWithinDirectory(directory: string, candidate: string): Promise<boolean> {
+  try {
+    const [canonicalDirectory, canonicalCandidate] = await Promise.all([
+      realpath(directory),
+      realpath(candidate),
+    ])
+    const relative = path.relative(canonicalDirectory, canonicalCandidate)
+    return (
+      relative !== "" &&
+      relative !== ".." &&
+      !relative.startsWith(`..${path.sep}`) &&
+      !path.isAbsolute(relative)
+    )
+  } catch {
+    return false
+  }
+}
+
 export async function backfillAnalyticsStore(): Promise<void> {
   if (buildMode) {
     return
   }
+  const runtimeLogsDir = getRuntimeLogsDir()
   const runtimeState = await parseRuntimeStateRobust()
   const allSessions = runtimeState?.sessions || []
-  const store = await readAnalyticsStore()
+  const store = await readAnalyticsStoreFromPaths([getAnalyticsStorePath()])
   let dirty = false
 
   // Backfill sessions from runtime-state that have logs but no store entry
@@ -328,11 +353,8 @@ export async function backfillAnalyticsStore(): Promise<void> {
     if (existing && existing.usage.requests > 0) {
       continue
     }
-    const { logPath } = session
-    if (!logPath) {
-      continue
-    }
-    if (!existsSync(logPath)) {
+    const logPath = session.logPath
+    if (!logPath || !(await isPathWithinDirectory(runtimeLogsDir, logPath))) {
       continue
     }
     try {
@@ -385,16 +407,13 @@ export async function backfillAnalyticsStore(): Promise<void> {
     // ignore
   }
 
-  const legacyLogsDir = path.join(getProjectPaths().projectRoot, "_bmad-ui", "agents", "logs")
   const logFiles: Array<{ filename: string; logPath: string }> = []
-  for (const logDirectory of [getRuntimeLogsDir(), legacyLogsDir]) {
-    try {
-      for (const filename of await readdir(logDirectory)) {
-        logFiles.push({ filename, logPath: path.join(logDirectory, filename) })
-      }
-    } catch {
-      // ignore
+  try {
+    for (const filename of await readdir(runtimeLogsDir)) {
+      logFiles.push({ filename, logPath: path.join(runtimeLogsDir, filename) })
     }
+  } catch {
+    // ignore
   }
 
   const knownLogPaths = new Set(allSessions.map((s) => s.logPath).filter(Boolean))
@@ -404,6 +423,9 @@ export async function backfillAnalyticsStore(): Promise<void> {
 
   for (const { filename, logPath } of logFiles) {
     if (!filename.endsWith(".log")) {
+      continue
+    }
+    if (!(await isPathWithinDirectory(runtimeLogsDir, logPath))) {
       continue
     }
     const sessionId = filename.slice(0, filename.length - 4)
