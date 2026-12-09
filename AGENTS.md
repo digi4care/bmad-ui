@@ -4,6 +4,9 @@
 - The root package is the published installer; the application and pnpm lockfile live in `_bmad-ui/`.
 - Read `README.md`, `DEVELOPMENT.md`, and `.github/CONTRIBUTING.md` before repository-wide changes.
 - For UI conventions, follow `.github/copilot-instructions.md`; manifests and CI are authoritative for current versions and commands.
+- Docker documentation (LLM-friendly) — https://docs.docker.com/llms.txt
+- Docker full documentation (LLM-friendly) — https://docs.docker.com/llms-full.txt
+- Testcontainers workshop (LLM-friendly) — https://testcontainers.gitbook.io/workshop/llms.txt
 
 ## Verification
 - Root installer: `npm test`.

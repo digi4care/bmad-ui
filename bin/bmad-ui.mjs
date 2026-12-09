@@ -30,7 +30,7 @@ const CONTROL_HEADER = "X-Bmad-UI-Control"
 const [, , command, ...args] = process.argv
 
 if (!new Set(["start", "status", "stop"]).has(command)) {
-  console.error("Usage: node bin/bmad-ui.mjs <start|status|stop> [--port <port>]")
+  console.error("Usage: node bin/bmad-ui.mjs <start|status|stop> [--port <port>] [--force]")
   process.exit(2)
 }
 
@@ -208,6 +208,24 @@ async function stopService() {
     return
   }
 
+  const activeAcpSessions = await readActiveAcpSessions(record)
+  if (activeAcpSessions > 0 && !args.includes("--force")) {
+    console.error(
+      `BMAD UI has ${activeAcpSessions} active ACP session${activeAcpSessions === 1 ? "" : "s"}.` +
+        " Stopping will cancel in-flight prompts, drain output, and end those sessions."
+    )
+    if (!process.stdin.isTTY) {
+      console.error("Re-run with --force to stop without confirmation.")
+      process.exitCode = 1
+      return
+    }
+    const confirmed = await confirmStop()
+    if (!confirmed) {
+      console.log("Keep running")
+      return
+    }
+  }
+
   try {
     const response = await fetch(`${serviceOrigin(record.port)}/__bmad/control/shutdown`, {
       method: "POST",
@@ -228,6 +246,31 @@ async function stopService() {
   }
   await removeIfCurrent(record)
   console.log("BMAD UI stopped")
+}
+
+async function readActiveAcpSessions(record) {
+  try {
+    const response = await fetch(`${serviceOrigin(record.port)}/__bmad/control/status`, {
+      headers: { [CONTROL_HEADER]: record.controlSecret },
+      signal: AbortSignal.timeout(1_000),
+    })
+    if (!response.ok) return 0
+    const payload = await response.json()
+    return Number.isInteger(payload.activeAcpSessions) ? payload.activeAcpSessions : 0
+  } catch {
+    return 0
+  }
+}
+
+async function confirmStop() {
+  const readline = await import("node:readline/promises")
+  const rl = readline.createInterface({ input: process.stdin, output: process.stderr })
+  try {
+    const answer = (await rl.question("Stop BMAD UI anyway? [y/N] ")).trim().toLowerCase()
+    return answer === "y" || answer === "yes"
+  } finally {
+    rl.close()
+  }
 }
 
 async function isRunning(record, signal) {

@@ -436,6 +436,45 @@ select.new-chat-input option {
   padding: 0.4rem 0.75rem;
 }
 
+/* ── New Chat flyout: ACP session section ──────────────────────────── */
+
+.new-chat-acp {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  margin-bottom: 0.75rem;
+  padding-bottom: 0.75rem;
+  border-bottom: 1px solid rgba(151, 177, 205, 0.2);
+}
+
+.new-chat-section-title {
+  margin: 0;
+}
+
+.new-chat-acp-status {
+  margin: 0;
+  padding: 0.2rem 0;
+  font-size: 0.78rem;
+  color: var(--muted);
+  opacity: 0.6;
+}
+
+.new-chat-acp-error {
+  margin: 0;
+  font-size: 0.75rem;
+  line-height: 1.4;
+  color: var(--highlight-2);
+}
+
+.new-chat-acp-project {
+  margin: 0;
+  font-size: 0.75rem;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 /* ── Content ───────────────────────────────────────────────────────── */
 
 .app-content {
@@ -1086,6 +1125,12 @@ button:hover:not(:disabled) {
 }
 
 .chat-topbar-meta {
+  font-size: 0.76rem;
+  color: var(--muted);
+  font-family: "IBM Plex Mono", monospace;
+}
+
+.chat-topbar-session-id {
   font-size: 0.76rem;
   color: var(--muted);
   font-family: "IBM Plex Mono", monospace;
@@ -3653,4 +3698,99 @@ a:hover {
     width: 100%;
     margin-left: 0;
   }
+}
+
+/* ── ACP Chat ──────────────────────────────────────────────────────── */
+
+.sidebar-session-status[data-status="active"] {
+  background: var(--status-progress);
+}
+
+.sidebar-session-status[data-status="starting"],
+.sidebar-session-status[data-status="stopping"] {
+  background: var(--status-ready);
+}
+
+.sidebar-session-status[data-status="failed"] {
+  background: #ef4444;
+}
+
+.acp-bubble {
+  max-width: 78%;
+  margin: 0.35rem 0;
+  padding: 0.6rem 0.85rem;
+  border-radius: 10px;
+  font-size: 0.92rem;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.acp-bubble-user {
+  align-self: flex-end;
+  margin-left: auto;
+  color: var(--text);
+  background: rgba(46, 196, 182, 0.14);
+  border: 1px solid rgba(46, 196, 182, 0.35);
+}
+
+.acp-bubble-assistant {
+  align-self: flex-start;
+  margin-right: auto;
+  color: var(--text);
+  background: rgba(151, 177, 205, 0.08);
+  border: 1px solid rgba(151, 177, 205, 0.18);
+}
+
+.acp-bubble-thought {
+  align-self: flex-start;
+  margin-right: auto;
+  color: var(--muted);
+  background: transparent;
+  border: 1px dashed rgba(151, 177, 205, 0.25);
+  font-style: italic;
+}
+
+.acp-tool-row {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin: 0.2rem 0;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+.acp-tool-icon {
+  font-size: 0.75rem;
+  color: var(--highlight-2);
+}
+
+.acp-status {
+  margin: 0.3rem 0;
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+
+.acp-status-error {
+  color: var(--highlight-2);
+}
+
+.acp-status-stopping {
+  color: var(--status-ready);
+}
+
+.acp-owner-note {
+  color: var(--status-ready);
+}
+
+.acp-reconnecting {
+  font-size: 0.78rem;
+  color: var(--status-ready);
+}
+
+.acp-cancel-btn {
+  margin-right: 0.4rem;
+  background: rgba(239, 68, 68, 0.15);
+  border: 1px solid rgba(239, 68, 68, 0.4);
+  color: var(--text);
 }
