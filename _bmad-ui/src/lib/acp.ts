@@ -105,9 +105,7 @@ export function buildAcpChatItems(events: AcpSessionEvent[]): AcpChatItem[] {
       case "agent_thought_chunk": {
         const text = chunkText(event.content)
         if (text === null) break
-        const existing = openThoughtId
-          ? items.find((item) => item.id === openThoughtId)
-          : undefined
+        const existing = openThoughtId ? items.find((item) => item.id === openThoughtId) : undefined
         if (existing) {
           existing.text += text
         } else {
@@ -142,9 +140,11 @@ export function buildAcpChatItems(events: AcpSessionEvent[]): AcpChatItem[] {
       }
       case "tool_call_update": {
         const toolCallId = typeof event.toolCallId === "string" ? event.toolCallId : null
-        const existing = toolCallId ? items.find((item) => item.toolCallId === toolCallId) : undefined
+        const existing = toolCallId
+          ? items.find((item) => item.toolCallId === toolCallId)
+          : undefined
         if (existing) {
-          const status = typeof event.status === "string" ? event.status : existing.status ?? null
+          const status = typeof event.status === "string" ? event.status : (existing.status ?? null)
           const title = typeof event.title === "string" ? event.title : null
           if (title) existing.text = title
           else if (typeof event.name === "string" && !existing.text) existing.text = event.name

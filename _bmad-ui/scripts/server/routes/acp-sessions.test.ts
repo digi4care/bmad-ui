@@ -4,7 +4,7 @@ import { type AddressInfo, createServer } from "node:http"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
-import { AcpSessionManager, acpSessionManager } from "../acp-session-manager.ts"
+import { AcpSessionManager } from "../acp-session-manager.ts"
 import { checkHarnessConnection } from "../harness-connection.ts"
 import { setActiveProjectRoot } from "../project-context.ts"
 import { ProjectRegistry } from "../project-registry.ts"
@@ -17,11 +17,13 @@ import type { HarnessRegistryPort } from "./harnesses.ts"
 
 const temporaryRoots: string[] = []
 let server: ReturnType<typeof createServer> | null = null
+const sessionManagers = new Set<AcpSessionManager>()
 
 async function createFixture(
   mode: "stream" | "cancel" | "prompt-error" | "permission" | "session-options",
-  initialSessionManager: AcpSessionManager = acpSessionManager
+  initialSessionManager: AcpSessionManager = new AcpSessionManager()
 ) {
+  sessionManagers.add(initialSessionManager)
   const root = await mkdtemp(path.join(tmpdir(), "bmad-ui-acp-session-"))
   temporaryRoots.push(root)
   const projectRoot = path.join(root, "project")
@@ -73,7 +75,11 @@ async function createFixture(
     capturePath,
     harness,
     origin: `http://127.0.0.1:${address.port}`,
+    getSessionManager() {
+      return sessionManager
+    },
     setSessionManager(manager: AcpSessionManager) {
+      sessionManagers.add(manager)
       sessionManager = manager
     },
   }
@@ -187,10 +193,10 @@ async function expectProcessTreeStopped(pid: number) {
   expect(isProcessTreeAlive(pid), `fake ACP process tree ${pid} must be gone`).toBe(false)
 }
 
-async function stopChildAndCheckExit(pid: number) {
-  const child = acpSessionManager.processChildren().find((candidate) => candidate.pid === pid)
+async function stopChildAndCheckExit(manager: AcpSessionManager, pid: number) {
+  const child = manager.processChildren().find((candidate) => candidate.pid === pid)
   expect(child, `ACP manager must track fake child ${pid} before shutdown`).toBeDefined()
-  await acpSessionManager.shutdown()
+  await manager.shutdown()
   await expectProcessTreeStopped(pid)
   expect(child?.exitCode !== null || child?.signalCode !== null).toBe(true)
 }
@@ -216,7 +222,8 @@ async function readFilesRecursively(directory: string): Promise<string[]> {
 
 
 afterEach(async () => {
-  await acpSessionManager.shutdown()
+  await Promise.all([...sessionManagers].map((manager) => manager.shutdown()))
+  sessionManagers.clear()
   if (server) {
     const activeServer = server
     server = null
@@ -537,9 +544,9 @@ describe("ACP session API", () => {
         await replayReader?.cancel()
       }
 
-      await stopChildAndCheckExit(pid)
+      await stopChildAndCheckExit(fixture.getSessionManager(), pid)
       // The manager's active-child snapshot must not retain an exited process.
-      expect(acpSessionManager.processChildren().some((child) => child.pid === pid)).toBe(false)
+      expect(fixture.getSessionManager().processChildren().some((child) => child.pid === pid)).toBe(false)
     } finally {
       await reader?.cancel().catch(() => undefined)
     }
@@ -570,7 +577,7 @@ describe("ACP session API", () => {
         await nextEventWithin(nextEvent),
       ]
       const pid = (await readCapture(fixture.capturePath)).pid
-      await stopChildAndCheckExit(pid)
+      await stopChildAndCheckExit(fixture.getSessionManager(), pid)
       expect(events[0]).toMatchObject({ type: "prompt_sent", message: "Show my prompt" })
       expect(events[1].type).toBe("agent_message_chunk")
       expect(events[2].type).toBe("agent_message_chunk")
@@ -629,7 +636,7 @@ describe("ACP session API", () => {
       })
       const pid = (await readCapture(fixture.capturePath)).pid
       expect(isProcessTreeAlive(pid)).toBe(true)
-      await stopChildAndCheckExit(pid)
+      await stopChildAndCheckExit(fixture.getSessionManager(), pid)
     } finally {
       await reader?.cancel().catch(() => undefined)
     }
@@ -673,7 +680,7 @@ describe("ACP session API", () => {
       })
       const pid = (await readCapture(fixture.capturePath)).pid
       expect(isProcessTreeAlive(pid)).toBe(true)
-      await stopChildAndCheckExit(pid)
+      await stopChildAndCheckExit(fixture.getSessionManager(), pid)
     } finally {
       await reader?.cancel().catch(() => undefined)
     }

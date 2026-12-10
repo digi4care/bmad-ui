@@ -20,7 +20,7 @@
     "check:types": "tsc --noEmit",
     "check:tests": "vitest run --passWithNoTests && node --test scripts/server/runtime/sessions.lifecycle.node-test.mjs",
     "check:oracles": "oracle-gaps --package . --source src/lib/story-selection.ts --config vitest.oracle.config.ts --seed 1776",
-    "check:e2e": "playwright test"
+    "check:e2e": "node scripts/check-e2e.mjs"
   },
   "dependencies": {
     "@agentclientprotocol/sdk": "2.12.1",
