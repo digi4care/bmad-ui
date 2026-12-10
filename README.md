@@ -25,7 +25,23 @@ cd ..
 node bin/bmad-ui.mjs start
 ```
 
-Open the printed loopback URL. Use **Choose another project** to enter a project path. Project selection and app/session data stay in the OS user-data directory, not in the selected project. `node bin/bmad-ui.mjs status` reports service status; `node bin/bmad-ui.mjs stop` requests a graceful stop.
+Open the printed loopback URL and select a project with **Choose another project**. The app does not install or initialize BMAD in that project. Project identity is the canonical project path, and session data is stored separately under the user data directory for each selected project.
+
+The default user configuration and data directories are:
+
+| Platform | Configuration | Data |
+| --- | --- | --- |
+| Windows | `%APPDATA%\bmad-ui` (fallback: `%USERPROFILE%\AppData\Roaming\bmad-ui`) | `%LOCALAPPDATA%\bmad-ui` (fallback: `%USERPROFILE%\AppData\Local\bmad-ui`) |
+| macOS | `~/Library/Application Support/bmad-ui/config` | `~/Library/Application Support/bmad-ui/data` |
+| Linux | `${XDG_CONFIG_HOME:-~/.config}/bmad-ui` | `${XDG_DATA_HOME:-~/.local/share}/bmad-ui` |
+
+On Linux, relative XDG directory values are ignored in favor of the defaults. On Windows, the corresponding APPDATA and LOCALAPPDATA values are used when they are absolute; otherwise the fallbacks above apply.
+
+### Configure an ACP harness
+
+In the app, open **Settings → ACP harnesses** and add a harness with its display name, executable command, and arguments (one per line). The app launches the configured command directly, without a shell, passing each argument as a separate value; shell expansion, pipes, and operators are not supported. The optional working directory must resolve inside the active project. Optional environment variables can also be added; they are passed to the harness process and are not shown after saving. Any executable can be saved, but **Test connection** verifies ACP initialization over stdio, so configure an ACP-compatible agent. Enable the harness if it should be available for ACP use.
+
+`node bin/bmad-ui.mjs status` reports service status; `node bin/bmad-ui.mjs stop` requests a graceful stop.
 
 This source-checkout workflow is not a packaged GitHub Release installer. The native directory-picker implementation and release artifact format remain open.
 
