@@ -1,18 +1,14 @@
-import { type ChildProcess, execFile, spawn } from "node:child_process"
+import { type ChildProcess, spawn } from "node:child_process"
 import { existsSync, statSync } from "node:fs"
 import { writeFile } from "node:fs/promises"
+import path from "node:path"
 import process from "node:process"
-import { promisify } from "node:util"
+import { getProjectPaths } from "../paths.ts"
 import type { SessionAnalyticsData } from "../analytics/index.ts"
 import { updateSprintStoryStatus } from "../epics/index.ts"
-import { getProjectPaths } from "../paths.ts"
+import { readGitAutomationEnabled } from "../routes/git-automation.ts"
 import { persistRuntimeState, type RuntimeSession, type RuntimeState } from "./state.ts"
 
-const execFilePromisified = promisify(execFile)
-const execFileAsync = (file: string, args: readonly string[], options: { cwd: string }) => {
-  assertChildLaunchAdmissionOpen()
-  return execFilePromisified(file, args, options)
-}
 
 export function createChildLaunchGate(): ChildLaunchGate {
   let admissionOpen = true
@@ -473,178 +469,53 @@ export async function startRuntimeSession(
       }
     }
 
-    // Merge worktree branch into main and clean up
-    if (code === 0 && !isCancelled && session.worktreePath) {
-      let mergeSucceeded = false
-
-      // Step 1: Ensure we're on main branch
+    // Git automation is never automatic: record per-run state for explicit Run/Skip.
+    if (session.worktreePath) {
       try {
-        await execFileAsync("git", ["checkout", "main"], { cwd: projectRoot })
-        await writeFile(session.logPath, `\n[orchestrator] switched to main branch\n`, {
-          encoding: "utf8",
-          flag: "a",
-        })
-      } catch (checkoutError) {
-        await writeFile(
-          session.logPath,
-          `\n[orchestrator] failed to checkout main: ${String(checkoutError)}\n`,
-          {
-            encoding: "utf8",
-            flag: "a",
-          }
-        )
-      }
-
-      // Step 2: Fetch latest changes
-      try {
-        await execFileAsync("git", ["fetch", "origin", "main"], {
-          cwd: projectRoot,
-        })
-        await writeFile(session.logPath, `\n[orchestrator] fetched latest changes from origin\n`, {
-          encoding: "utf8",
-          flag: "a",
-        })
-      } catch (fetchError) {
-        await writeFile(
-          session.logPath,
-          `\n[orchestrator] fetch warning: ${String(fetchError)}\n`,
-          {
-            encoding: "utf8",
-            flag: "a",
-          }
-        )
-      }
-
-      // Step 3: Try merge with conflict resolution strategy (prefer worktree changes)
-      try {
-        await execFileAsync("git", ["merge", "--no-edit", "-X", "theirs", session.id], {
-          cwd: projectRoot,
-        })
-        mergeSucceeded = true
-        await writeFile(
-          session.logPath,
-          `\n[orchestrator] ✓ successfully merged branch ${session.id} into main\n`,
-          {
-            encoding: "utf8",
-            flag: "a",
-          }
-        )
-      } catch (_mergeError) {
-        // Try to resolve conflicts automatically by taking their version (worktree)
-        try {
-          await execFileAsync("git", ["diff", "--name-only", "--diff-filter=U"], {
-            cwd: projectRoot,
-          })
-          // If there are conflicts, try to resolve them
-          await execFileAsync("git", ["checkout", "--theirs", "."], {
-            cwd: projectRoot,
-          })
-          await execFileAsync("git", ["add", "-A"], { cwd: projectRoot })
-          await execFileAsync(
-            "git",
-            ["commit", "--no-edit", "-m", `Merge branch '${session.id}' with conflict resolution`],
-            { cwd: projectRoot }
-          )
-          mergeSucceeded = true
-          await writeFile(
-            session.logPath,
-            `\n[orchestrator] ✓ merged with automatic conflict resolution (accepted worktree changes)\n`,
-            {
-              encoding: "utf8",
-              flag: "a",
+        const enabled = await readGitAutomationEnabled()
+        const project = path.basename(getProjectPaths().projectRoot)
+        // No Git subprocesses before explicit Run: populate the plan from
+        // existing runtime/session metadata and constants only.
+        const branch = session.id
+        const target = "main"
+        const remote = "origin"
+        const hasContext = Boolean(enabled && session.id && session.worktreePath && project)
+        const gitAutomation = !enabled
+          ? {
+              enabled: false,
+              status: "off" as const,
+              summary: "Git automation is off for this project.",
+              canRun: false,
+              canSkip: true,
+              error: null,
             }
-          )
-        } catch (conflictError) {
-          // Last resort: abort merge and continue cleanup
-          await writeFile(
-            session.logPath,
-            `\n[orchestrator] merge conflict resolution failed: ${String(conflictError)}\n`,
-            {
-              encoding: "utf8",
-              flag: "a",
-            }
-          )
-          try {
-            await execFileAsync("git", ["merge", "--abort"], {
-              cwd: projectRoot,
-            })
-            await writeFile(session.logPath, `\n[orchestrator] aborted merge attempt\n`, {
-              encoding: "utf8",
-              flag: "a",
-            })
-          } catch (abortError) {
-            await writeFile(
-              session.logPath,
-              `\n[orchestrator] merge abort failed: ${String(abortError)}\n`,
-              {
-                encoding: "utf8",
-                flag: "a",
+          : hasContext
+            ? {
+                enabled: true,
+                status: "awaiting" as const,
+                summary: `Project: ${project}; branch: ${branch}; target: ${target}; remote: ${remote}; planned operations: checkout, fetch, merge, push, cleanup.`,
+                canRun: true,
+                canSkip: true,
+                error: null,
               }
-            )
-          }
-        }
-      }
-
-      // Step 4: Push changes to remote if merge succeeded
-      if (mergeSucceeded) {
-        try {
-          await execFileAsync("git", ["push", "origin", "main"], {
-            cwd: projectRoot,
-          })
-          await writeFile(session.logPath, `\n[orchestrator] ✓ pushed changes to origin/main\n`, {
-            encoding: "utf8",
-            flag: "a",
-          })
-        } catch (pushError) {
-          await writeFile(
-            session.logPath,
-            `\n[orchestrator] push to remote failed: ${String(pushError)}\n`,
-            {
-              encoding: "utf8",
-              flag: "a",
-            }
-          )
-        }
-      }
-
-      // Step 5: Clean up worktree and branch (always attempt, even if merge failed)
-      try {
-        await execFileAsync("git", ["worktree", "remove", "--force", session.worktreePath], {
-          cwd: projectRoot,
-        })
-        await writeFile(session.logPath, `\n[orchestrator] removed worktree directory\n`, {
-          encoding: "utf8",
-          flag: "a",
-        })
-      } catch (cleanupError) {
-        await writeFile(
-          session.logPath,
-          `\n[orchestrator] worktree removal failed: ${String(cleanupError)}\n`,
-          {
-            encoding: "utf8",
-            flag: "a",
-          }
+            : {
+                enabled: true,
+                status: "unavailable" as const,
+                summary: `Project: ${project}; branch: unavailable; target: unavailable; remote: unavailable; planned operations: unavailable.`,
+                canRun: false,
+                canSkip: true,
+                error: null,
+              }
+        await analytics.upsertSession(
+          { ...analytics.toAnalyticsUpdate(session), gitAutomation },
+          projectPaths,
         )
+        session.gitAutomation = gitAutomation
+      } catch {
+        // ignore
       }
-
-      try {
-        await execFileAsync("git", ["branch", "-D", session.id], {
-          cwd: projectRoot,
-        })
-        await writeFile(session.logPath, `\n[orchestrator] deleted branch ${session.id}\n`, {
-          encoding: "utf8",
-          flag: "a",
-        })
-      } catch (branchError) {
-        await writeFile(
-          session.logPath,
-          `\n[orchestrator] branch deletion failed: ${String(branchError)}\n`,
-          {
-            encoding: "utf8",
-            flag: "a",
-          }
-        )
-      }
+    } else if (session.worktreePath === null && code === 0 && !isCancelled) {
+      // no worktree to automate
     }
   })
 

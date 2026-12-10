@@ -15,6 +15,18 @@ type AcpSession = {
   agentSessionId: string | null
   lastError: string | null
   stderrLogPath: string
+  modes?: {
+    availableModes: Array<{ id: string; name: string }>
+    currentModeId: string
+  }
+  configOptions?: Array<{
+    id: string
+    name: string
+    category: string
+    type: "select"
+    currentValue: string
+    options: Array<{ value: string; name: string }>
+  }>
 }
 type AcpEvent = { seq: number; type: string; [key: string]: unknown }
 type MockEventSource = {
@@ -36,6 +48,9 @@ type ApiOptions = {
   onPrompt?: (route: Route) => Promise<void>
   onCancel?: (route: Route) => Promise<void>
   onWorkflow?: (route: Route) => Promise<void>
+  onPermission?: (route: Route) => Promise<void>
+  onMode?: (route: Route) => Promise<void>
+  onConfigOption?: (route: Route) => Promise<void>
 }
 
 const OWNER_PROJECT: ProjectRecord = {
@@ -170,6 +185,16 @@ async function mockGlobalApis(page: Page, options: ApiOptions = {}): Promise<voi
       await route.fulfill({ status: 404, json: { error: "ACP session not found" } })
       return
     }
+    if (pathname.endsWith("/mode")) {
+      if (options.onMode) return options.onMode(route)
+      await route.fulfill({ status: 202, json: { accepted: true } })
+      return
+    }
+    if (pathname.endsWith("/config-option")) {
+      if (options.onConfigOption) return options.onConfigOption(route)
+      await route.fulfill({ status: 202, json: { accepted: true } })
+      return
+    }
     if (pathname.endsWith("/prompt")) {
       if (options.onPrompt) return options.onPrompt(route)
       await route.fulfill({ status: 202, json: { accepted: true } })
@@ -177,6 +202,11 @@ async function mockGlobalApis(page: Page, options: ApiOptions = {}): Promise<voi
     }
     if (pathname.endsWith("/cancel")) {
       if (options.onCancel) return options.onCancel(route)
+      await route.fulfill({ status: 202, json: { accepted: true } })
+      return
+    }
+    if (pathname.includes("/permission")) {
+      if (options.onPermission) return options.onPermission(route)
       await route.fulfill({ status: 202, json: { accepted: true } })
       return
     }
@@ -290,6 +320,30 @@ test("New Chat loads only enabled ACP harnesses and starts in the selected proje
   expect(startBody).toEqual({ harnessId: HARNESS_B.id })
 })
 
+test("New Chat starts an ACP session in local mode without a selected project", async ({ page }) => {
+  await installEventSourceMock(page)
+  let startBody: unknown
+  await mockGlobalApis(page, {
+    snapshot: SESSION_SNAPSHOT,
+    onStart: async (route) => {
+      startBody = route.request().postDataJSON()
+      await route.fulfill({ status: 201, json: { sessionId: SESSION_ID } })
+    },
+  })
+  await page.goto("/")
+  const dialog = await openNewChat(page)
+  await expect(dialog.locator(".new-chat-acp-project")).toHaveText("Current workspace")
+  await expect(dialog.getByLabel("Harness")).toHaveValue(HARNESS_A.id)
+
+  const startButton = dialog.getByRole("button", { name: "Start session" })
+  await expect(startButton).toBeEnabled()
+  await startButton.click()
+
+  await expect(page).toHaveURL(new RegExp(`/session/${SESSION_ID}$`))
+  await expect(page.getByText(HARNESS_A.label, { exact: true })).toBeVisible()
+  expect(startBody).toEqual({ harnessId: HARNESS_A.id })
+})
+
 test("Harness request failures retry into the no-enabled-harness state @global-app", async ({ page }) => {
   let shouldFailHarnessRequest = true
   await mockGlobalApis(page, {
@@ -312,7 +366,6 @@ test("Harness request failures retry into the no-enabled-harness state @global-a
   await expect(dialog.getByLabel("Skill")).toBeEnabled()
   await expect(dialog.getByRole("button", { name: "Run" })).toBeEnabled()
 })
-
 test("Start failures retain the selected harness and show an inline actionable error @global-app", async ({ page }) => {
   await installEventSourceMock(page)
   let starts = 0
@@ -585,3 +638,319 @@ test("Acknowledged cancellation ends the active prompt and fatal failure disable
   await expect(page.getByRole("button", { name: "Cancel prompt" })).toHaveCount(0)
 })
 
+test("ACP tool calls expand with status and permission requests post the selected option", async ({ page }) => {
+  const rejectOptionId = "reject-option-exact-42"
+  let permissionRequest: { method: string; url: string; payload: unknown } | undefined
+  await installEventSourceMock(page)
+  await mockGlobalApis(page, {
+    snapshot: SESSION_SNAPSHOT,
+    onPermission: async (route) => {
+      const request = route.request()
+      permissionRequest = {
+        method: request.method(),
+        url: request.url(),
+        payload: request.postDataJSON(),
+      }
+      await route.fulfill({ status: 202, json: { accepted: true } })
+    },
+  })
+  await page.goto(`/session/${SESSION_ID}`)
+  await emitEvents(page, [
+    { seq: 0, type: "session_status", status: "active" },
+    { seq: 1, type: "prompt_completed" },
+    {
+      seq: 2,
+      type: "tool_call",
+      toolCallId: "read-source-1",
+      name: "read_source_file",
+      title: "Read source file",
+      status: "pending",
+      rawInput: { path: "src/permission-check.ts" },
+    },
+    {
+      seq: 3,
+      type: "tool_call_update",
+      toolCallId: "read-source-1",
+      name: "read_source_file",
+      title: "Read source file",
+      status: "completed",
+      rawInput: { path: "src/permission-check.ts" },
+      rawOutput: { content: "TOOL_OUTPUT_READ_MARKER" },
+    },
+    {
+      seq: 4,
+      type: "tool_call",
+      toolCallId: "delete-release-1",
+      name: "delete_release",
+      title: "Delete release",
+      status: "pending",
+      rawInput: { release: "release-9" },
+    },
+  ])
+
+  const permissionActions = page.getByRole("button", {
+    name: /^(Allow once|Allow always|Reject once|Reject always)$/,
+  })
+  const denyCancelAction = page.getByRole("button", { name: /deny|cancel/i })
+  await expect(permissionActions).toHaveCount(0)
+  await expect(denyCancelAction).toHaveCount(0)
+
+  const completedTool = page.getByRole("button", { name: /Read source file/ })
+  await expect(completedTool).toContainText(/completed/i)
+  await completedTool.click()
+  await expect(page.getByText("src/permission-check.ts")).toBeVisible()
+  await expect(page.getByText("TOOL_OUTPUT_READ_MARKER")).toBeVisible()
+
+  const pendingTool = page.getByRole("button", { name: /Delete release/ })
+  await expect(pendingTool).toContainText(/pending/i)
+
+  await emitEvents(page, [
+    {
+      seq: 5,
+      type: "permission_request",
+      requestId: "permission-request-42",
+      title: "Delete release",
+      toolCall: {
+        toolCallId: "delete-release-1",
+        title: "Delete release",
+        kind: "delete",
+        status: "pending",
+        rawInput: { release: "release-9" },
+      },
+      options: [
+        { optionId: "allow-option-exact-17", name: "Allow once", kind: "allow_once" },
+        { optionId: "allow-option-exact-18", name: "Allow always", kind: "allow_always" },
+        { optionId: rejectOptionId, name: "Reject once", kind: "reject_once" },
+        { optionId: "reject-option-exact-19", name: "Reject always", kind: "reject_always" },
+      ],
+    },
+  ])
+  await expect(permissionActions).toHaveCount(4)
+  await expect(page.getByRole("button", { name: "Allow once" })).toBeVisible()
+  await expect(page.getByRole("button", { name: "Allow always" })).toBeVisible()
+  await expect(page.getByRole("button", { name: "Reject always" })).toBeVisible()
+  await expect(denyCancelAction).toBeVisible()
+  const rejectOnce = page.getByRole("button", { name: "Reject once" })
+  await expect(rejectOnce).toBeVisible()
+  await rejectOnce.click()
+  await expect.poll(() => permissionRequest).toBeDefined()
+  expect(permissionRequest?.url).toContain(`/permissions/permission-request-42`)
+  expect(permissionRequest?.payload).toEqual({ optionId: rejectOptionId })
+
+  await emitEvents(page, [
+    {
+      seq: 6,
+      type: "permission_resolved",
+      requestId: "permission-request-42",
+      outcome: { outcome: "selected", optionId: rejectOptionId },
+    },
+    {
+      seq: 7,
+      type: "tool_call_update",
+      toolCallId: "delete-release-1",
+      name: "delete_release",
+      title: "Delete release",
+      status: "failed",
+      rawInput: { release: "release-9" },
+      rawOutput: { error: "Permission denied by user" },
+    },
+    { seq: 8, type: "session_error", message: "AGENT_ERROR_MARKER" },
+  ])
+  await expect(permissionActions).toHaveCount(0)
+  await expect(denyCancelAction).toHaveCount(0)
+  const failedTool = page.getByRole("button", { name: /Delete release/ })
+  await expect(failedTool).toContainText(/failed/i)
+  await failedTool.click()
+  await expect(page.getByText("release-9")).toBeVisible()
+  await expect(page.getByText("Permission denied by user")).toBeVisible()
+  await expect(page.getByRole("alert")).toContainText("AGENT_ERROR_MARKER")
+})
+test("ACP session exposes only advertised model, mode, and effort options and live agent commands", async ({ page }) => {
+  const advertisedSnapshot: AcpSession = {
+    ...SESSION_SNAPSHOT,
+    modes: {
+      availableModes: [
+        { id: "mode-ask-exact", name: "Ask" },
+        { id: "mode-plan-exact", name: "Plan" },
+      ],
+      currentModeId: "mode-ask-exact",
+    },
+    configOptions: [
+      {
+        id: "model-config-exact",
+        name: "Model",
+        category: "model",
+        type: "select",
+        currentValue: "model-balanced",
+        options: [
+          { value: "model-balanced", name: "Balanced" },
+          { value: "model-fast", name: "Fast" },
+        ],
+      },
+      {
+        id: "thought-level-config-exact",
+        name: "Reasoning effort",
+        category: "thought_level",
+        type: "select",
+        currentValue: "medium",
+        options: [
+          { value: "low", name: "Low" },
+          { value: "medium", name: "Medium" },
+          { value: "high", name: "High" },
+        ],
+      },
+      {
+        id: "context-config-unrelated",
+        name: "Context window",
+        category: "model_config",
+        type: "select",
+        currentValue: "large",
+        options: [
+          { value: "small", name: "Small" },
+          { value: "large", name: "Large" },
+        ],
+      },
+    ],
+  }
+  const postedOptions: Array<{ method: string; pathname: string; payload: unknown }> = []
+  const captureOptionPost = async (route: Route) => {
+    const request = route.request()
+    postedOptions.push({
+      method: request.method(),
+      pathname: new URL(request.url()).pathname,
+      payload: request.postDataJSON(),
+    })
+    await route.fulfill({ status: 202, json: { accepted: true } })
+  }
+
+  await installEventSourceMock(page)
+  await mockGlobalApis(page, {
+    snapshot: advertisedSnapshot,
+    onMode: captureOptionPost,
+    onConfigOption: captureOptionPost,
+  })
+  await page.goto(`/session/${SESSION_ID}`)
+
+  const model = page.getByLabel("Model")
+  const mode = page.getByLabel("Mode", { exact: true })
+  const effort = page.getByLabel("Reasoning effort")
+  await expect(model).toBeVisible()
+  await expect(mode).toBeVisible()
+  await expect(effort).toBeVisible()
+  await expect(model.locator("option")).toHaveText(["Balanced", "Fast"])
+  await expect(mode.locator("option")).toHaveText(["Ask", "Plan"])
+  await expect(effort.locator("option")).toHaveText(["Low", "Medium", "High"])
+  await expect(model).toHaveValue("model-balanced")
+  await expect(mode).toHaveValue("mode-ask-exact")
+  await expect(effort).toHaveValue("medium")
+  await expect(page.getByRole("combobox")).toHaveCount(3)
+  await expect(page.getByLabel("Context window")).toHaveCount(0)
+  await expect(page.getByText(/private reasoning/i)).toHaveCount(0)
+
+  await model.selectOption("model-fast")
+  await mode.selectOption("mode-plan-exact")
+  await effort.selectOption("high")
+  await expect.poll(() => postedOptions).toHaveLength(3)
+  expect(postedOptions).toEqual([
+    {
+      method: "POST",
+      pathname: `/api/acp/sessions/${SESSION_ID}/config-option`,
+      payload: { configId: "model-config-exact", value: "model-fast" },
+    },
+    {
+      method: "POST",
+      pathname: `/api/acp/sessions/${SESSION_ID}/mode`,
+      payload: { modeId: "mode-plan-exact" },
+    },
+    {
+      method: "POST",
+      pathname: `/api/acp/sessions/${SESSION_ID}/config-option`,
+      payload: { configId: "thought-level-config-exact", value: "high" },
+    },
+  ])
+
+  await emitEvents(page, [
+    { seq: 0, type: "session_status", status: "active" },
+    { seq: 1, type: "current_mode_update", currentModeId: "mode-ask-exact" },
+    {
+      seq: 2,
+      type: "config_option_update",
+      configOptions: [
+        {
+          id: "model-config-exact",
+          name: "Model",
+          category: "model",
+          type: "select",
+          currentValue: "model-balanced",
+          options: [
+            { value: "model-balanced", name: "Balanced" },
+            { value: "model-fast", name: "Fast" },
+          ],
+        },
+        {
+          id: "thought-level-config-exact",
+          name: "Reasoning effort",
+          category: "thought_level",
+          type: "select",
+          currentValue: "low",
+          options: [
+            { value: "low", name: "Low" },
+            { value: "medium", name: "Medium" },
+            { value: "high", name: "High" },
+          ],
+        },
+        {
+          id: "context-config-unrelated",
+          name: "Context window",
+          category: "model_config",
+          type: "select",
+          currentValue: "large",
+          options: [
+            { value: "small", name: "Small" },
+            { value: "large", name: "Large" },
+          ],
+        },
+      ],
+    },
+  ])
+  await expect(model).toHaveValue("model-balanced")
+  await expect(mode).toHaveValue("mode-ask-exact")
+  await expect(effort).toHaveValue("low")
+
+  const composer = page.getByPlaceholder(/Send a prompt/)
+  const commandSuggestions = page.locator('[role="listbox"]')
+  await composer.fill("/rev")
+  await emitEvents(page, [
+    {
+      seq: 3,
+      type: "available_commands_update",
+      availableCommands: [
+        { name: "review", description: "Review the current changes" },
+        { name: "explain", description: "Explain the current code" },
+      ],
+    },
+  ])
+  await expect(commandSuggestions).toBeVisible()
+  await expect(commandSuggestions.getByRole("option")).toHaveCount(1)
+  await expect(commandSuggestions.getByRole("option", { name: /^\/review\b/i })).toBeVisible()
+  await expect(commandSuggestions.getByRole("option", { name: /^\/explain\b/i })).toHaveCount(0)
+  await expect(commandSuggestions.getByRole("option", { name: /BMAD|create-prd/i })).toHaveCount(0)
+  await expect(page.getByText(/BMAD skills/i)).toHaveCount(0)
+
+  await emitEvents(page, [
+    {
+      seq: 4,
+      type: "available_commands_update",
+      availableCommands: [{ name: "ship", description: "Ship the current change" }],
+    },
+  ])
+  await expect(commandSuggestions.getByRole("option")).toHaveCount(0)
+  await expect(commandSuggestions.getByRole("option", { name: /^\/review\b/i })).toHaveCount(0)
+  await composer.fill("/")
+  await expect(commandSuggestions).toBeVisible()
+  await expect(commandSuggestions.getByRole("option")).toHaveCount(1)
+  const shipCommand = commandSuggestions.getByRole("option", { name: /^\/ship\b/i })
+  await expect(shipCommand).toBeVisible()
+  await shipCommand.click()
+  await expect(composer).toHaveValue(/^\/ship\s?$/)
+})

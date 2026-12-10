@@ -1,27 +1,30 @@
 import { once } from "node:events"
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises"
-import { type AddressInfo, createServer } from "node:http"
+import { type AddressInfo, createServer, type Server } from "node:http"
 import { tmpdir } from "node:os"
 import path from "node:path"
-import { afterEach, describe, expect, it } from "vitest"
-import { AcpSessionManager, acpSessionManager } from "../acp-session-manager.ts"
+import { afterEach, describe, expect, it, vi } from "vitest"
+import { AcpSessionManager } from "../acp-session-manager.ts"
 import { checkHarnessConnection } from "../harness-connection.ts"
 import { setActiveProjectRoot } from "../project-context.ts"
 import { ProjectRegistry } from "../project-registry.ts"
 import { resolveProjectDataDirectory } from "../platform-paths.ts"
 import type { HarnessRuntimeConfig } from "../harness-registry.ts"
 import { fakeAcpAgentScript } from "../runtime/acp-test-agent.ts"
-import { handleAcpSessionRoutes } from "./acp-sessions.ts"
 import { handleApiRequest } from "./index.ts"
+import { handleAcpSessionRoutes } from "./acp-sessions.ts"
 import type { HarnessRegistryPort } from "./harnesses.ts"
 
 const temporaryRoots: string[] = []
-let server: ReturnType<typeof createServer> | null = null
+const activeServers = new Set<Server>()
+const sessionManagers = new Set<AcpSessionManager>()
 
 async function createFixture(
-  mode: "stream" | "cancel" | "prompt-error" | "connection-close",
-  initialSessionManager: AcpSessionManager = acpSessionManager
+  mode: "stream" | "cancel" | "prompt-error" | "permission" | "session-options" | "session-options-no-mode-update" | "session-options-config-rejected" | "connection-close",
+  initialSessionManager: AcpSessionManager = new AcpSessionManager(),
+  initialLocalWorkspaceRoot?: string
 ) {
+  sessionManagers.add(initialSessionManager)
   const root = await mkdtemp(path.join(tmpdir(), "bmad-ui-acp-session-"))
   temporaryRoots.push(root)
   const projectRoot = path.join(root, "project")
@@ -55,21 +58,38 @@ async function createFixture(
 
   expect(await checkHarnessConnection(harness, projectRoot, 5_000)).toMatchObject({ ok: true })
   setActiveProjectRoot(projectRoot)
+  let localWorkspaceRoot = initialLocalWorkspaceRoot
   let sessionManager = initialSessionManager
-  server = createServer((req, res) => {
+  const fixtureServer = createServer((req, res) => {
     const requestUrl = new URL(req.url ?? "/", `http://${req.headers.host ?? "127.0.0.1"}`)
     void (async () => {
       if (
-        await handleAcpSessionRoutes(requestUrl, req, res, harnessRegistry, sessionManager)
+        await handleAcpSessionRoutes(
+          requestUrl,
+          req,
+          res,
+          harnessRegistry,
+          sessionManager,
+          localWorkspaceRoot
+        )
       ) {
         return
       }
       await handleApiRequest(requestUrl, req, res, { harnessRegistry, projectRegistry })
     })()
   })
-  server.listen(0, "127.0.0.1")
-  await once(server, "listening")
-  const address = server.address() as AddressInfo
+  activeServers.add(fixtureServer)
+  fixtureServer.listen(0, "127.0.0.1")
+  await once(fixtureServer, "listening")
+  const address = fixtureServer.address()
+  if (
+    address === null ||
+    typeof address === "string" ||
+    !Number.isInteger(address.port) ||
+    address.port <= 0
+  ) {
+    throw new Error(`Fixture server for ${mode} has invalid address: ${JSON.stringify(address)}`)
+  }
   return {
     root,
     projectRoot,
@@ -78,8 +98,15 @@ async function createFixture(
     closeSignalPath,
     harness,
     origin: `http://127.0.0.1:${address.port}`,
+    getSessionManager() {
+      return sessionManager
+    },
     setSessionManager(manager: AcpSessionManager) {
+      sessionManagers.add(manager)
       sessionManager = manager
+    },
+    setLocalWorkspaceRoot(root: string | undefined) {
+      localWorkspaceRoot = root
     },
   }
 }
@@ -126,6 +153,19 @@ type FakeAgentCapture = {
   prompt?: string
   promptReady?: boolean
   cancelReceived?: boolean
+  permissionPending?: boolean
+  permissionRequest?: {
+    sessionId: string
+    toolCall: Record<string, unknown>
+    options: Array<Record<string, unknown>>
+  }
+  permissionResponse?: {
+    outcome:
+      | { outcome: "selected"; optionId: string }
+      | { outcome: "cancelled" }
+  }
+  setModeRequests?: Array<{ sessionId: string; modeId: string }>
+  setConfigOptionRequests?: Array<{ sessionId: string; configId: string; value: string }>
   orphanPid?: number
 }
 
@@ -178,7 +218,7 @@ async function expectProcessTreeStopped(pid: number) {
   while (Date.now() < deadline && isProcessTreeAlive(pid)) await delay(25)
   expect(isProcessTreeAlive(pid), `fake ACP process tree ${pid} must be gone`).toBe(false)
 }
-async function waitForChildCleanup(pid: number, sessions: AcpSessionManager = acpSessionManager) {
+async function waitForChildCleanup(pid: number, sessions: AcpSessionManager) {
   const deadline = Date.now() + 3_000
   while (Date.now() < deadline) {
     const tracked = sessions.processChildren().some((child) => child.pid === pid)
@@ -192,10 +232,10 @@ async function waitForChildCleanup(pid: number, sessions: AcpSessionManager = ac
   }
 }
 
-async function stopChildAndCheckExit(pid: number) {
-  const child = acpSessionManager.processChildren().find((candidate) => candidate.pid === pid)
+async function stopChildAndCheckExit(manager: AcpSessionManager, pid: number) {
+  const child = manager.processChildren().find((candidate) => candidate.pid === pid)
   expect(child, `ACP manager must track fake child ${pid} before shutdown`).toBeDefined()
-  await acpSessionManager.shutdown()
+  await manager.shutdown()
   await expectProcessTreeStopped(pid)
   expect(child?.exitCode !== null || child?.signalCode !== null).toBe(true)
 }
@@ -221,19 +261,396 @@ async function readFilesRecursively(directory: string): Promise<string[]> {
 
 
 afterEach(async () => {
-  await acpSessionManager.shutdown()
-  if (server) {
-    const activeServer = server
-    server = null
-    activeServer.closeAllConnections()
-    await new Promise<void>((resolve) => activeServer.close(() => resolve()))
-  }
+  await Promise.all([...sessionManagers].map((manager) => manager.shutdown()))
+  sessionManagers.clear()
+  await Promise.all(
+    [...activeServers].map(async (fixtureServer) => {
+      fixtureServer.closeAllConnections()
+      const { promise, resolve } = Promise.withResolvers<void>()
+      fixtureServer.close(resolve)
+      await promise
+    })
+  )
+  activeServers.clear()
   setActiveProjectRoot(null)
   await Promise.all(temporaryRoots.splice(0).map((root) => rm(root, { recursive: true, force: true })))
 })
 
 
 describe("ACP session API", () => {
+  it("exposes advertised session options and forwards only supported choices", async () => {
+    const fixture = await createFixture("session-options")
+    const sessionId = await startSession(fixture.origin, fixture.harness.id)
+    const sessionUrl = `${fixture.origin}/api/acp/sessions/${encodeURIComponent(sessionId)}`
+
+    const snapshotResponse = await fetch(sessionUrl)
+    expect(snapshotResponse.status).toBe(200)
+    const snapshot = (await snapshotResponse.json()) as {
+      session: Record<string, unknown>
+    }
+    expect(snapshot.session.modes).toEqual({
+      availableModes: [
+        { id: "balanced", name: "Balanced" },
+        { id: "fast", name: "Fast" },
+      ],
+      currentModeId: "balanced",
+    })
+    expect(snapshot.session.configOptions).toEqual([
+      {
+        id: "model",
+        name: "Model",
+        category: "model",
+        type: "select",
+        currentValue: "model-a",
+        options: [
+          { name: "Model A", value: "model-a" },
+          { name: "Model B", value: "model-b" },
+        ],
+      },
+      {
+        id: "reasoning-effort",
+        name: "Reasoning effort",
+        category: "thought_level",
+        type: "select",
+        currentValue: "medium",
+        options: [
+          { name: "Low", value: "low" },
+          { name: "Medium", value: "medium" },
+          { name: "High", value: "high" },
+        ],
+      },
+    ])
+
+    const eventsResponse = await fetch(`${sessionUrl}/events`)
+    const reader = eventsResponse.body?.getReader()
+    try {
+      expect(eventsResponse.status).toBe(200)
+      if (!reader) throw new Error("ACP event stream did not have a response body")
+      const nextEvent = createEventReader(reader)
+      const events = [
+        await nextEventWithin(nextEvent),
+        await nextEventWithin(nextEvent),
+      ]
+      expect(events).toEqual([
+        { seq: 0, type: "session_status", status: "active" },
+        {
+          seq: 1,
+          type: "available_commands_update",
+          availableCommands: [
+            { name: "review", description: "Review the current changes" },
+          ],
+        },
+      ])
+
+      const unsupportedModeResponse = await fetch(`${sessionUrl}/mode`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ modeId: "unadvertised-mode" }),
+      })
+      expect(unsupportedModeResponse.status).toBe(400)
+      const unsupportedOptionResponse = await fetch(`${sessionUrl}/config-option`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ configId: "unadvertised-option", value: "private" }),
+      })
+      expect(unsupportedOptionResponse.status).toBe(400)
+      const unsupportedValueResponse = await fetch(`${sessionUrl}/config-option`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ configId: "model", value: "model-c" }),
+      })
+      expect(unsupportedValueResponse.status).toBe(400)
+      const rejectedCapture = await readCapture(fixture.capturePath)
+      expect(rejectedCapture.setModeRequests ?? []).toEqual([])
+      expect(rejectedCapture.setConfigOptionRequests ?? []).toEqual([])
+
+      const modeResponse = await fetch(`${sessionUrl}/mode`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ modeId: "fast" }),
+      })
+      expect(modeResponse.status).toBe(202)
+      const modelResponse = await fetch(`${sessionUrl}/config-option`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ configId: "model", value: "model-b" }),
+      })
+      expect(modelResponse.status).toBe(202)
+      const effortResponse = await fetch(`${sessionUrl}/config-option`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ configId: "reasoning-effort", value: "high" }),
+      })
+      expect(effortResponse.status).toBe(202)
+
+      const optionEvents = [
+        await nextEventWithin(nextEvent),
+        await nextEventWithin(nextEvent),
+        await nextEventWithin(nextEvent),
+      ]
+      expect(optionEvents).toEqual([
+        { seq: 2, type: "current_mode_update", currentModeId: "fast" },
+        {
+          seq: 3,
+          type: "config_option_update",
+          configOptions: [
+            {
+              id: "model",
+              name: "Model",
+              category: "model",
+              type: "select",
+              currentValue: "model-b",
+              options: [
+                { name: "Model A", value: "model-a" },
+                { name: "Model B", value: "model-b" },
+              ],
+            },
+            {
+              id: "reasoning-effort",
+              name: "Reasoning effort",
+              category: "thought_level",
+              type: "select",
+              currentValue: "medium",
+              options: [
+                { name: "Low", value: "low" },
+                { name: "Medium", value: "medium" },
+                { name: "High", value: "high" },
+              ],
+            },
+          ],
+        },
+        {
+          seq: 4,
+          type: "config_option_update",
+          configOptions: [
+            {
+              id: "model",
+              name: "Model",
+              category: "model",
+              type: "select",
+              currentValue: "model-b",
+              options: [
+                { name: "Model A", value: "model-a" },
+                { name: "Model B", value: "model-b" },
+              ],
+            },
+            {
+              id: "reasoning-effort",
+              name: "Reasoning effort",
+              category: "thought_level",
+              type: "select",
+              currentValue: "high",
+              options: [
+                { name: "Low", value: "low" },
+                { name: "Medium", value: "medium" },
+                { name: "High", value: "high" },
+              ],
+            },
+          ],
+        },
+      ])
+
+      const capture = await waitForCapture(
+        fixture.capturePath,
+        (value) =>
+          value.setModeRequests?.length === 1 &&
+          value.setConfigOptionRequests?.length === 2
+      )
+      expect(capture.setModeRequests).toEqual([
+        { sessionId: "test-acp-session", modeId: "fast" },
+      ])
+      expect(capture.setConfigOptionRequests).toEqual([
+        {
+          sessionId: "test-acp-session",
+          configId: "model",
+          value: "model-b",
+        },
+        {
+          sessionId: "test-acp-session",
+          configId: "reasoning-effort",
+          value: "high",
+        },
+      ])
+    } finally {
+      await reader?.cancel().catch(() => undefined)
+    }
+  }, 10_000)
+
+  it("updates the session snapshot and SSE mode state when setMode omits its notification", async () => {
+    const fixture = await createFixture("session-options-no-mode-update")
+    const sessionId = await startSession(fixture.origin, fixture.harness.id)
+    const sessionUrl = `${fixture.origin}/api/acp/sessions/${encodeURIComponent(sessionId)}`
+    const eventsResponse = await fetch(`${sessionUrl}/events`)
+    const reader = eventsResponse.body?.getReader()
+    try {
+      expect(eventsResponse.status).toBe(200)
+      if (!reader) throw new Error("ACP event stream did not have a response body")
+      const nextEvent = createEventReader(reader)
+      await nextEventWithin(nextEvent)
+      await nextEventWithin(nextEvent)
+
+      const modeResponse = await fetch(`${sessionUrl}/mode`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ modeId: "fast" }),
+      })
+      expect(modeResponse.status).toBe(202)
+      const capture = await waitForCapture(
+        fixture.capturePath,
+        (value) => value.setModeRequests?.length === 1
+      )
+      expect(capture.setModeRequests).toEqual([
+        { sessionId: "test-acp-session", modeId: "fast" },
+      ])
+
+      const modeEvent = await nextEventWithin(nextEvent).then(
+        (event) => event,
+        () => null
+      )
+      const snapshotResponse = await fetch(sessionUrl)
+      expect(snapshotResponse.status).toBe(200)
+      const snapshot = (await snapshotResponse.json()) as {
+        session: { modes: { currentModeId: string } }
+      }
+      expect(snapshot.session.modes.currentModeId).toBe("fast")
+      expect(modeEvent).toEqual({
+        seq: 2,
+        type: "current_mode_update",
+        currentModeId: "fast",
+      })
+    } finally {
+      await reader?.cancel().catch(() => undefined)
+    }
+  }, 10_000)
+
+  it("applies later config updates after setConfigOption rejects", async () => {
+    const fixture = await createFixture("session-options-config-rejected")
+    const sessionId = await startSession(fixture.origin, fixture.harness.id)
+    const sessionUrl = `${fixture.origin}/api/acp/sessions/${encodeURIComponent(sessionId)}`
+    const eventsResponse = await fetch(`${sessionUrl}/events`)
+    const reader = eventsResponse.body?.getReader()
+    try {
+      expect(eventsResponse.status).toBe(200)
+      if (!reader) throw new Error("ACP event stream did not have a response body")
+      const nextEvent = createEventReader(reader)
+      await nextEventWithin(nextEvent)
+      await nextEventWithin(nextEvent)
+
+      const optionResponse = await fetch(`${sessionUrl}/config-option`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ configId: "model", value: "model-b" }),
+      })
+      expect(optionResponse.status).toBe(500)
+      const capture = await waitForCapture(
+        fixture.capturePath,
+        (value) => value.setConfigOptionRequests?.length === 1
+      )
+      expect(capture.setConfigOptionRequests).toEqual([
+        {
+          sessionId: "test-acp-session",
+          configId: "model",
+          value: "model-b",
+        },
+      ])
+
+      const optionEvent = await nextEventWithin(nextEvent).then(
+        (event) => event,
+        () => null
+      )
+      const snapshotResponse = await fetch(sessionUrl)
+      expect(snapshotResponse.status).toBe(200)
+      const snapshot = (await snapshotResponse.json()) as {
+        session: { configOptions: Array<{ id: string; currentValue: string }> }
+      }
+      expect(snapshot.session.configOptions).toMatchObject([
+        { id: "model", currentValue: "model-a" },
+        { id: "reasoning-effort", currentValue: "high" },
+      ])
+      expect(optionEvent).toMatchObject({
+        seq: 2,
+        type: "config_option_update",
+        configOptions: [
+          { id: "model", currentValue: "model-a" },
+          { id: "reasoning-effort", currentValue: "high" },
+        ],
+      })
+    } finally {
+      await reader?.cancel().catch(() => undefined)
+    }
+  }, 10_000)
+
+
+
+  it("uses the local workspace root for ACP session ownership without an active project", async () => {
+    const sessions = new AcpSessionManager()
+    const fixture = await createFixture("stream", sessions)
+    setActiveProjectRoot(null)
+    const fallbackRoot = fixture.otherProjectRoot
+    fixture.setLocalWorkspaceRoot(fallbackRoot)
+    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
+    try {
+      const sessionId = await startSession(fixture.origin, fixture.harness.id)
+      const capture = await waitForCapture(
+        fixture.capturePath,
+        (value) => Number.isInteger(value.pid)
+      )
+      expect(capture.cwd).toBe(fallbackRoot)
+
+      const listResponse = await fetch(`${fixture.origin}/api/acp/sessions`)
+      expect(listResponse.status).toBe(200)
+      await expect(listResponse.json()).resolves.toMatchObject({
+        sessions: [expect.objectContaining({ id: sessionId, projectRoot: fallbackRoot })],
+      })
+
+      const sessionResponse = await fetch(
+        `${fixture.origin}/api/acp/sessions/${encodeURIComponent(sessionId)}`
+      )
+      expect(sessionResponse.status).toBe(200)
+      await expect(sessionResponse.json()).resolves.toMatchObject({
+        session: {
+          id: sessionId,
+          projectRoot: fallbackRoot,
+          status: "active",
+        },
+      })
+
+      const eventsResponse = await fetch(
+        `${fixture.origin}/api/acp/sessions/${encodeURIComponent(sessionId)}/events`
+      )
+      expect(eventsResponse.status).toBe(200)
+      reader = eventsResponse.body?.getReader()
+      if (!reader) throw new Error("ACP event stream did not have a response body")
+      const nextEvent = createEventReader(reader)
+      expect(await nextEventWithin(nextEvent)).toMatchObject({
+        type: "session_status",
+        status: "active",
+      })
+    } finally {
+      await reader?.cancel().catch(() => undefined)
+      await sessions.shutdown()
+    }
+  }, 10_000)
+
+  it("requires an active project or local workspace before starting an ACP session", async () => {
+    const start = vi.fn()
+    const sessions = { start, shutdown: vi.fn() } as unknown as AcpSessionManager
+    const fixture = await createFixture("stream", sessions)
+    setActiveProjectRoot(null)
+    fixture.setLocalWorkspaceRoot(undefined)
+
+    const response = await fetch(`${fixture.origin}/api/acp/sessions`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ harnessId: fixture.harness.id }),
+    })
+
+    expect(response.status).toBe(409)
+    await expect(response.json()).resolves.toEqual({
+      error: "Open a project before starting an ACP session",
+    })
+    expect(start).not.toHaveBeenCalled()
+  })
 
   it("fails and stops an ACP child when its protocol connection closes", async () => {
     const sessions = new AcpSessionManager()
@@ -310,7 +727,7 @@ describe("ACP session API", () => {
       },
     } as unknown as AcpSessionManager
 
-    server = createServer((req, res) => {
+    const fixtureServer = createServer((req, res) => {
       void handleAcpSessionRoutes(
         new URL(req.url ?? "/", `http://${req.headers.host ?? "127.0.0.1"}`),
         req,
@@ -319,9 +736,18 @@ describe("ACP session API", () => {
         sessions
       )
     })
-    server.listen(0, "127.0.0.1")
-    await once(server, "listening")
-    const address = server.address() as AddressInfo
+    activeServers.add(fixtureServer)
+    fixtureServer.listen(0, "127.0.0.1")
+    await once(fixtureServer, "listening")
+    const address = fixtureServer.address()
+    if (
+      address === null ||
+      typeof address === "string" ||
+      !Number.isInteger(address.port) ||
+      address.port <= 0
+    ) {
+      throw new Error(`Fixture server for internal ACP start error test has invalid address: ${JSON.stringify(address)}`)
+    }
     const response = await fetch(`http://127.0.0.1:${address.port}/api/acp/sessions`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -443,9 +869,9 @@ describe("ACP session API", () => {
         await replayReader?.cancel()
       }
 
-      await stopChildAndCheckExit(pid)
+      await stopChildAndCheckExit(fixture.getSessionManager(), pid)
       // The manager's active-child snapshot must not retain an exited process.
-      expect(acpSessionManager.processChildren().some((child) => child.pid === pid)).toBe(false)
+      expect(fixture.getSessionManager().processChildren().some((child) => child.pid === pid)).toBe(false)
     } finally {
       await reader?.cancel().catch(() => undefined)
     }
@@ -476,7 +902,7 @@ describe("ACP session API", () => {
         await nextEventWithin(nextEvent),
       ]
       const pid = (await readCapture(fixture.capturePath)).pid
-      await stopChildAndCheckExit(pid)
+      await stopChildAndCheckExit(fixture.getSessionManager(), pid)
       expect(events[0]).toMatchObject({ type: "prompt_sent", message: "Show my prompt" })
       expect(events[1].type).toBe("agent_message_chunk")
       expect(events[2].type).toBe("agent_message_chunk")
@@ -535,7 +961,7 @@ describe("ACP session API", () => {
       })
       const pid = (await readCapture(fixture.capturePath)).pid
       expect(isProcessTreeAlive(pid)).toBe(true)
-      await stopChildAndCheckExit(pid)
+      await stopChildAndCheckExit(fixture.getSessionManager(), pid)
     } finally {
       await reader?.cancel().catch(() => undefined)
     }
@@ -579,11 +1005,201 @@ describe("ACP session API", () => {
       })
       const pid = (await readCapture(fixture.capturePath)).pid
       expect(isProcessTreeAlive(pid)).toBe(true)
-      await stopChildAndCheckExit(pid)
+      await stopChildAndCheckExit(fixture.getSessionManager(), pid)
     } finally {
       await reader?.cancel().catch(() => undefined)
     }
   }, 10_000)
+  it("keeps a permission request pending across SSE disconnect and forwards the selected option", async () => {
+    const fixture = await createFixture("permission")
+    const sessionId = await startSession(fixture.origin, fixture.harness.id)
+    const eventsResponse = await fetch(
+      `${fixture.origin}/api/acp/sessions/${encodeURIComponent(sessionId)}/events`
+    )
+    const reader = eventsResponse.body?.getReader()
+    try {
+      if (!reader) throw new Error("ACP event stream did not have a response body")
+      const nextEvent = createEventReader(reader)
+      expect(await nextEventWithin(nextEvent)).toMatchObject({
+        type: "session_status",
+        status: "active",
+      })
+
+      const promptResponse = await fetch(
+        `${fixture.origin}/api/acp/sessions/${encodeURIComponent(sessionId)}/prompt`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ message: "Request permission to read a file" }),
+        }
+      )
+      expect(promptResponse.status).toBe(202)
+      expect(await nextEventWithin(nextEvent)).toMatchObject({
+        type: "prompt_sent",
+        message: "Request permission to read a file",
+      })
+      const permissionRequest = await nextEventWithin(nextEvent)
+      expect(permissionRequest).toMatchObject({
+        type: "permission_request",
+        requestId: expect.any(String),
+        title: "Read a protected file",
+        toolCall: {
+          toolCallId: "permission-tool-call",
+          title: "Read a protected file",
+          kind: "read",
+          status: "pending",
+          rawInput: { path: "secrets.txt" },
+        },
+        options: [
+          { optionId: "allow-once", name: "Allow once", kind: "allow_once" },
+          { optionId: "reject-once", name: "Reject once", kind: "reject_once" },
+        ],
+      })
+      const requestId = permissionRequest.requestId as string
+      await waitForCapture(fixture.capturePath, (capture) => capture.permissionPending === true)
+
+      await reader.cancel()
+      await delay(100)
+      const afterDisconnect = await readCapture(fixture.capturePath)
+      expect(afterDisconnect.permissionPending).toBe(true)
+      expect(afterDisconnect).not.toHaveProperty("permissionResponse")
+
+      const decisionResponse = await fetch(
+        `${fixture.origin}/api/acp/sessions/${encodeURIComponent(sessionId)}/permissions/${encodeURIComponent(requestId)}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ optionId: "allow-once" }),
+        }
+      )
+      expect(decisionResponse.status).toBe(202)
+
+      const resolvedCapture = await waitForCapture(
+        fixture.capturePath,
+        (capture) => capture.permissionResponse !== undefined
+      )
+      expect(resolvedCapture).toMatchObject({
+        permissionPending: false,
+        permissionResponse: {
+          outcome: { outcome: "selected", optionId: "allow-once" },
+        },
+      })
+
+      const replayResponse = await fetch(
+        `${fixture.origin}/api/acp/sessions/${encodeURIComponent(sessionId)}/events`
+      )
+      expect(replayResponse.status).toBe(200)
+      const replayReader = replayResponse.body?.getReader()
+      try {
+        if (!replayReader) throw new Error("ACP replay stream did not have a response body")
+        const nextReplay = createEventReader(replayReader)
+        const replayed = []
+        for (let index = 0; index < 6; index += 1) {
+          replayed.push(await nextEventWithin(nextReplay))
+        }
+        expect(replayed.map((event) => event.type)).toEqual([
+          "session_status",
+          "prompt_sent",
+          "permission_request",
+          "permission_resolved",
+          "tool_call_update",
+          "prompt_completed",
+        ])
+        expect(replayed[3]).toMatchObject({
+          type: "permission_resolved",
+          requestId,
+        })
+        expect(replayed[4]).toMatchObject({
+          type: "tool_call_update",
+          toolCallId: "permission-tool-call",
+          status: "completed",
+        })
+        expect(replayed[5]).toMatchObject({
+          type: "prompt_completed",
+          stopReason: "end_turn",
+        })
+      } finally {
+        await replayReader?.cancel()
+      }
+    } finally {
+      await reader?.cancel().catch(() => undefined)
+    }
+  }, 10_000)
+
+  it("cancels an unanswered permission request after its bounded timeout", async () => {
+    const permissionManager = new AcpSessionManager({ permissionTimeoutMs: 250 })
+    const fixture = await createFixture("permission", permissionManager)
+    const sessionId = await startSession(fixture.origin, fixture.harness.id)
+    const eventsResponse = await fetch(
+      `${fixture.origin}/api/acp/sessions/${encodeURIComponent(sessionId)}/events`
+    )
+    const reader = eventsResponse.body?.getReader()
+    try {
+      if (!reader) throw new Error("ACP event stream did not have a response body")
+      const nextEvent = createEventReader(reader)
+      await nextEventWithin(nextEvent)
+      const promptResponse = await fetch(
+        `${fixture.origin}/api/acp/sessions/${encodeURIComponent(sessionId)}/prompt`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ message: "Wait for a permission decision" }),
+        }
+      )
+      expect(promptResponse.status).toBe(202)
+      expect(await nextEventWithin(nextEvent)).toMatchObject({ type: "prompt_sent" })
+      const permissionRequest = await nextEventWithin(nextEvent)
+      expect(permissionRequest).toMatchObject({ type: "permission_request" })
+      await waitForCapture(fixture.capturePath, (capture) => capture.permissionPending === true)
+
+      await reader.cancel()
+      const resolvedCapture = await waitForCapture(
+        fixture.capturePath,
+        (capture) => capture.permissionResponse !== undefined
+      )
+      expect(resolvedCapture).toMatchObject({
+        permissionPending: false,
+        permissionResponse: { outcome: { outcome: "cancelled" } },
+      })
+
+      const replayResponse = await fetch(
+        `${fixture.origin}/api/acp/sessions/${encodeURIComponent(sessionId)}/events`
+      )
+      expect(replayResponse.status).toBe(200)
+      const replayReader = replayResponse.body?.getReader()
+      try {
+        if (!replayReader) throw new Error("ACP replay stream did not have a response body")
+        const nextReplay = createEventReader(replayReader)
+        const replayed = []
+        for (let index = 0; index < 6; index += 1) {
+          replayed.push(await nextEventWithin(nextReplay))
+        }
+        expect(replayed.map((event) => event.type)).toEqual([
+          "session_status",
+          "prompt_sent",
+          "permission_request",
+          "permission_resolved",
+          "tool_call_update",
+          "prompt_completed",
+        ])
+        expect(replayed[4]).toMatchObject({
+          type: "tool_call_update",
+          toolCallId: "permission-tool-call",
+          status: "failed",
+        })
+        expect(replayed[5]).toMatchObject({
+          type: "prompt_completed",
+          stopReason: "end_turn",
+        })
+      } finally {
+        await replayReader?.cancel()
+      }
+    } finally {
+      await reader?.cancel().catch(() => undefined)
+      await permissionManager.shutdown()
+    }
+  }, 10_000)
+
   it("restores session metadata and prior events from project user data after restart", async () => {
     const previousXdgDataHome = process.env.XDG_DATA_HOME
     const userDataHome = await mkdtemp(path.join(tmpdir(), "bmad-ui-acp-user-data-"))

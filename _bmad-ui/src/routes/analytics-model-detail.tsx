@@ -1,6 +1,7 @@
 import { createRoute } from "@tanstack/react-router"
 import { StatusBadge } from "../app"
 import { PageSkeleton, QueryErrorState } from "../lib/loading-states"
+import type { TokenUsage } from "../types"
 import { analyticsLayoutRoute } from "./analytics"
 import {
   AnalyticsCostBanner,
@@ -25,24 +26,29 @@ function AnalyticsModelDetailPage() {
 
   const modelSessions = data.sessions.filter((s) => (s.model || "unknown") === modelId)
 
-  const totals = modelSessions.reduce(
-    (acc, s) => ({
-      requests: acc.requests + s.usage.requests,
-      tokensIn: acc.tokensIn + s.usage.tokensIn,
-      tokensOut: acc.tokensOut + s.usage.tokensOut,
-      tokensCached: acc.tokensCached + s.usage.tokensCached,
-      totalTokens: acc.totalTokens + s.usage.totalTokens,
-    }),
-    {
-      requests: 0,
-      tokensIn: 0,
-      tokensOut: 0,
-      tokensCached: 0,
-      totalTokens: 0,
-    }
+  const totals = modelSessions.reduce<TokenUsage | null>(
+    (acc, s) => {
+      if (!acc || !s.usage) return null
+      return {
+        requests: acc.requests + s.usage.requests,
+        tokensIn: acc.tokensIn + s.usage.tokensIn,
+        tokensOut: acc.tokensOut + s.usage.tokensOut,
+        tokensCached: acc.tokensCached + s.usage.tokensCached,
+        totalTokens: acc.totalTokens + s.usage.totalTokens,
+      }
+    },
+    modelSessions.length > 0 && modelSessions.every((s) => s.usage)
+      ? {
+          requests: 0,
+          tokensIn: 0,
+          tokensOut: 0,
+          tokensCached: 0,
+          totalTokens: 0,
+        }
+      : null
   )
 
-  const maxSessionTotal = Math.max(...modelSessions.map((s) => s.usage.totalTokens), 1)
+  const maxSessionTotal = Math.max(...modelSessions.map((s) => s.usage?.totalTokens ?? 0), 1)
 
   return (
     <main className="screen">
@@ -52,13 +58,23 @@ function AnalyticsModelDetailPage() {
         <AnalyticsCostBanner costing={data.costing} />
         <div className="stat-grid">
           <StatCard label="Sessions" value={String(modelSessions.length)} />
-          <StatCard label="Requests" value={formatNumber(totals.requests, 2)} />
+          <StatCard
+            label="Requests"
+            value={totals ? formatNumber(totals.requests, 2) : "Unavailable"}
+          />
           <StatCard
             label="Total Tokens"
-            sub={`↑${formatNumber(totals.tokensIn)} ↓${formatNumber(totals.tokensOut)}`}
-            value={formatNumber(totals.totalTokens)}
+            sub={
+              totals
+                ? `↑${formatNumber(totals.tokensIn)} ↓${formatNumber(totals.tokensOut)}`
+                : undefined
+            }
+            value={totals ? formatNumber(totals.totalTokens) : "Unavailable"}
           />
-          <StatCard label="Cached Tokens" value={formatNumber(totals.tokensCached)} />
+          <StatCard
+            label="Cached Tokens"
+            value={totals ? formatNumber(totals.tokensCached) : "Unavailable"}
+          />
         </div>
       </section>
 
@@ -98,8 +114,12 @@ function AnalyticsModelDetailPage() {
                     <td>
                       <StatusBadge status={session.status} />
                     </td>
-                    <td className="num-col">{formatNumber(session.usage.requests, 2)}</td>
-                    <td className="num-col bold">{formatNumber(session.usage.totalTokens)}</td>
+                    <td className="num-col">
+                      {session.usage ? formatNumber(session.usage.requests, 2) : "Unavailable"}
+                    </td>
+                    <td className="num-col bold">
+                      {session.usage ? formatNumber(session.usage.totalTokens) : "Unavailable"}
+                    </td>
                     <td className="num-col">
                       <UsageCell usage={session.usage} />
                     </td>

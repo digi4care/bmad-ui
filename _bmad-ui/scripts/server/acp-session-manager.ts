@@ -43,6 +43,27 @@ export class AcpSessionBusyError extends Error {
   }
 }
 
+export class AcpPermissionRequestNotFoundError extends Error {
+  constructor() {
+    super("ACP permission request not found")
+    this.name = "AcpPermissionRequestNotFoundError"
+  }
+}
+
+export class AcpPermissionOptionError extends Error {
+  constructor() {
+    super("Invalid permission option")
+    this.name = "AcpPermissionOptionError"
+  }
+}
+
+export class AcpSessionOptionError extends Error {
+  constructor(message = "ACP session option is not advertised") {
+    super(message)
+    this.name = "AcpSessionOptionError"
+  }
+}
+
 export type AcpSessionStatus = "starting" | "active" | "stopping" | "closed" | "failed"
 
 export type AcpSessionState = {
@@ -56,6 +77,9 @@ export type AcpSessionState = {
   agentSessionId: string | null
   lastError: string | null
   stderrLogPath: string
+  modes?: acp.SessionModeState | null
+  configOptions?: Array<acp.SessionConfigOption> | null
+  availableCommands?: Array<acp.AvailableCommand> | null
 }
 
 type SessionEvent = Record<string, unknown> & { seq: number; type: string }
@@ -71,12 +95,25 @@ type SessionRuntime = {
   promptInFlight: boolean
   promptSettled: Promise<void> | null
   cancelRequested: boolean
+  pendingPermissions: Map<string, PendingPermission>
+  pendingConfigOption: { configId: string; value: string } | null
+  lastSetConfigOption: { configId: string; value: string } | null
   statePath: string
   eventsPath: string
   persistenceQueue: Promise<void>
   persistedEventCount: number
   persistenceError: string | null
 }
+type PendingPermission = {
+  requestId: string
+  resolve: (response: { outcome: { outcome: "selected"; optionId: string } | { outcome: "cancelled" } }) => void
+  timer: NodeJS.Timeout
+  signal: AbortSignal
+  abortHandler: () => void
+  settled: boolean
+  options: Array<{ optionId: string; [key: string]: unknown }>
+}
+
 type RestoredSession = {
   state: AcpSessionState
   events: SessionEvent[]
@@ -139,7 +176,7 @@ function parsePersistedEvents(contents: string): SessionEvent[] {
 
 type StartOutcome =
   | { type: "initialized" }
-  | { type: "session-created"; sessionId: string }
+  | { type: "session-created"; sessionId: string; result?: acp.NewSessionResponse }
   | { type: "protocol-error"; message: string }
   | { type: "spawn-error"; code?: string }
   | { type: "exit"; code: number | null }
@@ -168,7 +205,12 @@ function deferred<T>(): {
 }
 
 export class AcpSessionManager {
+  private readonly permissionTimeoutMs: number
   private readonly sessions = new Map<string, SessionRuntime>()
+
+  constructor(options?: { permissionTimeoutMs?: number }) {
+    this.permissionTimeoutMs = options?.permissionTimeoutMs ?? 120_000
+  }
   private readonly archivedSessions = new Map<string, RestoredSession>()
   private readonly projectRestorations = new Map<string, Promise<void>>()
 
@@ -257,6 +299,9 @@ export class AcpSessionManager {
       promptInFlight: false,
       promptSettled: null,
       cancelRequested: false,
+      pendingPermissions: new Map(),
+      pendingConfigOption: null,
+      lastSetConfigOption: null,
       statePath: path.join(sessionDirectory, "session.json"),
       eventsPath: path.join(sessionDirectory, "events.jsonl"),
       persistenceQueue: Promise.resolve(),
@@ -294,6 +339,9 @@ export class AcpSessionManager {
       app.onNotification(acp.methods.client.session.update, ({ params }) => {
         this.handleSessionUpdate(session, params)
       })
+      app.onRequest(acp.methods.client.session.requestPermission, ({ params, signal }) => {
+        return this.handlePermissionRequest(session, params, signal)
+      })
       const connection = app.connect(stream)
       session.connection = connection
       void connection.closed
@@ -318,7 +366,11 @@ export class AcpSessionManager {
         connection.agent.request(acp.methods.agent.session.new, { cwd, mcpServers: [] }),
         SESSION_NEW_TIMEOUT_MS
       ).then(
-        (result): StartOutcome => ({ type: "session-created", sessionId: result.sessionId }),
+        (result: acp.NewSessionResponse): StartOutcome & { result: acp.NewSessionResponse } => ({
+          type: "session-created",
+          sessionId: result.sessionId,
+          result,
+        }),
         (error): StartOutcome => ({ type: "protocol-error", message: errorMessage(error) })
       )
       const newOutcome = await Promise.race([created, exited, spawnError])
@@ -327,6 +379,10 @@ export class AcpSessionManager {
       }
 
       session.state.agentSessionId = newOutcome.sessionId
+      const newResult = (newOutcome as { result?: acp.NewSessionResponse }).result
+      if (newResult?.modes) session.state.modes = newResult.modes
+      if (newResult?.configOptions) session.state.configOptions = newResult.configOptions
+      // availableCommands is not part of NewSessionResponse in v1; notifications handle it.
       session.state.status = "active"
       this.appendEvent(session, { type: "session_status", status: "active" })
       await this.flushSessionPersistence(session)
@@ -400,6 +456,83 @@ export class AcpSessionManager {
       .catch(() => undefined)
   }
 
+  async setMode(id: string, modeId: string): Promise<void> {
+    const session = this.sessions.get(id)
+    if (!session) {
+      if (this.archivedSessions.has(id)) throw new AcpSessionInactiveError()
+      throw new AcpSessionNotFoundError()
+    }
+    if (session.state.status !== "active" || !session.connection || !session.state.agentSessionId) {
+      throw new AcpSessionInactiveError()
+    }
+    const modes = session.state.modes
+    const availableModes = modes?.availableModes
+    if (!Array.isArray(availableModes) || !availableModes.some((mode) => typeof mode === "object" && mode !== null && "id" in mode && mode.id === modeId)) {
+      throw new AcpSessionOptionError("Unsupported mode")
+    }
+    // handleSessionUpdate replaces modes for each current_mode_update. Keep
+    // the reference so a notification received during the request is detected,
+    // even when the requested mode was already selected.
+    await session.connection.agent.request(acp.methods.agent.session.setMode, {
+      sessionId: session.state.agentSessionId,
+      modeId,
+    })
+    const notificationUpdatedState =
+      session.state.modes !== modes && session.state.modes?.currentModeId === modeId
+    if (!notificationUpdatedState && session.state.modes) {
+      session.state.modes = { ...session.state.modes, currentModeId: modeId }
+      this.appendEvent(session, { type: "current_mode_update", currentModeId: modeId })
+    }
+  }
+
+  async setConfigOption(id: string, configId: string, value: string): Promise<void> {
+    const session = this.sessions.get(id)
+    if (!session) {
+      if (this.archivedSessions.has(id)) throw new AcpSessionInactiveError()
+      throw new AcpSessionNotFoundError()
+    }
+    if (session.state.status !== "active" || !session.connection || !session.state.agentSessionId) {
+      throw new AcpSessionInactiveError()
+    }
+    const options = session.state.configOptions
+    if (!Array.isArray(options)) throw new AcpSessionOptionError("Unsupported config option")
+    const option = options.find((item) => {
+      if (!item || typeof item !== "object") return false
+      const candidate = item as { configId?: unknown; id?: unknown }
+      return candidate.configId === configId || candidate.id === configId
+    })
+    if (!option) throw new AcpSessionOptionError("Unsupported config option")
+    // Client has not advertised boolean capability: only select options are supported.
+    if (option.type !== "select") throw new AcpSessionOptionError("Unsupported config option")
+    const selectOption = option as (acp.SessionConfigSelect & { type: "select" })
+    const allowedValues = flattenSelectOptionValues(selectOption.options)
+    if (!allowedValues.includes(value)) throw new AcpSessionOptionError("Unsupported config option value")
+    const pending = { configId, value }
+    session.lastSetConfigOption = pending
+    const response = await session.connection.agent.request(acp.methods.agent.session.setConfigOption, {
+      sessionId: session.state.agentSessionId,
+      configId,
+      value,
+    }).catch((error: unknown) => {
+      if (session.lastSetConfigOption === pending) {
+        session.lastSetConfigOption = null
+      }
+      throw error
+    })
+    // Apply the full configOptions returned by the agent so UI state converges
+    // even if no config_option_update notification is sent.
+    if (Array.isArray(response.configOptions)) {
+      const nextConfigOptions = response.configOptions as AcpSessionState["configOptions"]
+      const changed = !configOptionsEqual(nextConfigOptions, session.state.configOptions)
+      session.state.configOptions = nextConfigOptions
+      if (changed) {
+        this.appendEvent(session, { type: "config_option_update", configOptions: nextConfigOptions })
+      }
+    }
+    // lastSetConfigOption is cleared by handleSessionUpdate when the matching or stale notification arrives.
+  }
+
+
   async shutdown(): Promise<void> {
     const liveSessions = [...this.sessions.values()].filter(
       (session) => session.child.exitCode === null && session.child.signalCode === null
@@ -413,6 +546,7 @@ export class AcpSessionManager {
       })
     }
     for (const session of this.sessions.values()) {
+      this.cancelPendingPermissions(session)
       if (session.promptInFlight && session.connection && session.state.agentSessionId) {
         session.cancelRequested = true
         void session.connection.agent
@@ -591,11 +725,159 @@ export class AcpSessionManager {
     }
   }
 
+  private handlePermissionRequest(
+    session: SessionRuntime,
+    params: { sessionId?: string; toolCall?: unknown; options?: Array<{ optionId: string; [key: string]: unknown }> },
+    signal: AbortSignal
+  ): Promise<{ outcome: { outcome: "selected"; optionId: string } | { outcome: "cancelled" } }> {
+    const toolCall = (params.toolCall ?? {}) as { title?: unknown }
+    const options = Array.isArray(params.options) ? params.options : []
+    const requestId = randomUUID()
+    this.appendEvent(session, {
+      type: "permission_request",
+      requestId,
+      title: typeof toolCall.title === "string" ? toolCall.title : undefined,
+      toolCall: params.toolCall,
+      options,
+    })
+
+    const pending: PendingPermission = {
+      requestId,
+      resolve: () => undefined,
+      timer: setTimeout(() => undefined, 0),
+      signal,
+      abortHandler: () => undefined,
+      settled: false,
+      options,
+    }
+
+    const responsePromise = new Promise<{ outcome: { outcome: "selected"; optionId: string } | { outcome: "cancelled" } }>(
+      (resolve) => {
+        pending.resolve = resolve
+      }
+    )
+
+    const timer = setTimeout(() => {
+      if (pending.settled) return
+      pending.settled = true
+      session.pendingPermissions.delete(requestId)
+      clearTimeout(pending.timer)
+      signal.removeEventListener("abort", pending.abortHandler)
+      const response = { outcome: { outcome: "cancelled" as const } }
+      this.appendEvent(session, { type: "permission_resolved", requestId, outcome: response.outcome })
+      pending.resolve(response)
+    }, this.permissionTimeoutMs)
+    pending.timer = timer
+
+    const abortHandler = () => {
+      if (pending.settled) return
+      pending.settled = true
+      session.pendingPermissions.delete(requestId)
+      clearTimeout(pending.timer)
+      signal.removeEventListener("abort", pending.abortHandler)
+      const response = { outcome: { outcome: "cancelled" as const } }
+      this.appendEvent(session, { type: "permission_resolved", requestId, outcome: response.outcome })
+      pending.resolve(response)
+    }
+    pending.abortHandler = abortHandler
+    signal.addEventListener("abort", abortHandler, { once: true })
+
+    session.pendingPermissions.set(requestId, pending)
+    return responsePromise
+  }
+
+  resolvePermission(
+    id: string,
+    requestId: string,
+    decision: { optionId?: string; outcome?: "cancelled" }
+  ): void {
+    const session = this.sessions.get(id)
+    if (!session) {
+      if (this.archivedSessions.has(id)) throw new AcpSessionInactiveError()
+      throw new AcpSessionNotFoundError()
+    }
+    if (session.state.status !== "active") throw new AcpSessionInactiveError()
+    const pending = session.pendingPermissions.get(requestId)
+    if (!pending) throw new AcpPermissionRequestNotFoundError()
+    if (pending.settled) return
+    if (decision.optionId !== undefined) {
+      if (!pending.options.some((option) => option.optionId === decision.optionId)) {
+        throw new AcpPermissionOptionError()
+      }
+    }
+    pending.settled = true
+    session.pendingPermissions.delete(requestId)
+    clearTimeout(pending.timer)
+    pending.signal.removeEventListener("abort", pending.abortHandler)
+    const response =
+      decision.optionId !== undefined
+        ? { outcome: { outcome: "selected" as const, optionId: decision.optionId } }
+        : { outcome: { outcome: "cancelled" as const } }
+    this.appendEvent(session, { type: "permission_resolved", requestId, outcome: response.outcome })
+    pending.resolve(response)
+  }
+
+  private cancelPendingPermissions(session: SessionRuntime): void {
+    for (const pending of [...session.pendingPermissions.values()]) {
+      if (pending.settled) continue
+      pending.settled = true
+      session.pendingPermissions.delete(pending.requestId)
+      clearTimeout(pending.timer)
+      pending.signal.removeEventListener("abort", pending.abortHandler)
+      const response = { outcome: { outcome: "cancelled" as const } }
+      this.appendEvent(session, { type: "permission_resolved", requestId: pending.requestId, outcome: response.outcome })
+      pending.resolve(response)
+    }
+  }
+
   private handleSessionUpdate(session: SessionRuntime, params: SessionNotification): void {
-    const update = params.update as { sessionUpdate: string } & Record<string, unknown>
-    const { sessionUpdate, ...rest } = update
-    if (typeof sessionUpdate !== "string") return
-    this.appendEvent(session, { type: sessionUpdate, ...rest })
+    const update = params.update as { sessionUpdate?: unknown } & Record<string, unknown>
+    const sessionUpdate = typeof update.sessionUpdate === "string" ? update.sessionUpdate : null
+    if (!sessionUpdate) return
+    const { sessionUpdate: _sessionUpdate, ...rest } = update
+    let skipAppend = false
+    if (sessionUpdate === "available_commands_update" && Array.isArray(update.availableCommands)) {
+      session.state.availableCommands = update.availableCommands as AcpSessionState["availableCommands"]
+    } else if (sessionUpdate === "current_mode_update" && typeof update.currentModeId === "string") {
+      if (session.state.modes) {
+        session.state.modes = { ...session.state.modes, currentModeId: update.currentModeId }
+      }
+    } else if (sessionUpdate === "config_option_update" && Array.isArray(update.configOptions)) {
+      const nextConfigOptions = update.configOptions as AcpSessionState["configOptions"]
+      const pending = session.lastSetConfigOption
+      let stale = false
+      if (pending) {
+        const pendingOption = nextConfigOptions?.find((item) => {
+          if (!item || typeof item !== "object") return false
+          const candidate = item as { id?: unknown; configId?: unknown }
+          return candidate.id === pending.configId || candidate.configId === pending.configId
+        })
+        if (pendingOption && typeof pendingOption === "object" && "currentValue" in pendingOption && (pendingOption as { currentValue?: unknown }).currentValue !== pending.value) {
+          stale = true
+        }
+      }
+      if (stale) {
+        // Suppress stale/delayed notifications, but keep pending tracking for
+        // the in-flight request so a later matching notification can resolve it.
+        skipAppend = true
+      } else {
+        if (pending && nextConfigOptions?.some((item) => {
+          if (!item || typeof item !== "object") return false
+          const candidate = item as { id?: unknown; configId?: unknown; currentValue?: unknown }
+          return (candidate.id === pending.configId || candidate.configId === pending.configId) && candidate.currentValue === pending.value
+        })) {
+          session.lastSetConfigOption = null
+        }
+        const changed = !configOptionsEqual(nextConfigOptions, session.state.configOptions)
+        session.state.configOptions = nextConfigOptions
+        if (!changed) {
+          skipAppend = true
+        }
+      }
+    }
+    if (!skipAppend) {
+      this.appendEvent(session, { type: sessionUpdate, ...rest })
+    }
   }
 
   private handleChildExit(
@@ -624,6 +906,7 @@ export class AcpSessionManager {
       this.appendEvent(session, { type: "session_closed", code, signal })
       this.appendEvent(session, { type: "session_error", message: session.state.lastError })
     }
+    this.cancelPendingPermissions(session)
     this.endSubscribers(session)
   }
 
@@ -633,6 +916,7 @@ export class AcpSessionManager {
     session.state.endedAt = new Date().toISOString()
     session.state.lastError = "ACP connection closed unexpectedly"
     this.appendEvent(session, { type: "session_error", message: session.state.lastError })
+    this.cancelPendingPermissions(session)
     this.endSubscribers(session)
     if (session.child.exitCode === null && session.child.signalCode === null) {
       await stopRuntimeProcessTrees(
@@ -697,3 +981,37 @@ export class AcpSessionManager {
 }
 
 export const acpSessionManager = new AcpSessionManager()
+
+
+function flattenSelectOptionValues(options: acp.SessionConfigSelectOptions): string[] {
+  const values: string[] = []
+  for (const item of options) {
+    if ("value" in item && typeof item.value === "string") {
+      values.push(item.value)
+    } else if ("options" in item && Array.isArray(item.options)) {
+      values.push(...flattenSelectOptionValues(item.options as acp.SessionConfigSelectOptions))
+    }
+  }
+  return values
+}
+
+
+function configOptionsEqual(
+  left: AcpSessionState["configOptions"] | null | undefined,
+  right: AcpSessionState["configOptions"] | null | undefined
+): boolean {
+  return stableStringify(left) === stableStringify(right)
+}
+
+function stableStringify(value: unknown): string {
+  if (value === null) return "null"
+  if (value === undefined) return "undefined"
+  if (typeof value !== "object") return JSON.stringify(value)
+  if (Array.isArray(value)) {
+    return `[${value.map(stableStringify).join(",")}]`
+  }
+  const keys = Object.keys(value as Record<string, unknown>).sort()
+  return `{${keys
+    .map((key) => `${JSON.stringify(key)}:${stableStringify((value as Record<string, unknown>)[key])}`)
+    .join(",")}}`
+}

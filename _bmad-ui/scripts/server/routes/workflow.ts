@@ -6,12 +6,10 @@ import { z } from "zod"
 import {
   DEFAULT_WORKFLOW_MODEL,
   getEpicIdFromStoryId,
-  persistSessionAnalytics,
   readAnalyticsStore,
   SKILL_MODEL_OVERRIDES,
   sessionToAnalyticsUpdate,
   upsertAnalyticsSession,
-  zeroUsage,
 } from "../analytics/index.ts"
 import { loadStoryDependencies } from "../epics/index.ts"
 import { getProjectPaths } from "../paths.ts"
@@ -24,10 +22,11 @@ import {
   incrementSessionIdCounter,
   runningSessionProcesses,
   setActiveWorkflowSkill,
-  startRuntimeSession,
 } from "../runtime/index.ts"
 import { parseJsonBody } from "./utils.ts"
-
+import { runningAcpWorkflowSessions, startAcpWorkflowSession } from "../acp-workflow-bridge.ts"
+import { acpSessionManager } from "../acp-session-manager.ts"
+import type { HarnessRegistryPort } from "./harnesses.ts"
 const WORKFLOW_STEP_DETAIL_PATH_REGEX =
   /^\/api\/workflow-step\/(planning|solutioning)\/(prd|ux|architecture)$/
 
@@ -310,7 +309,8 @@ const EXCLUSIVE_SKILLS = new Set(["bmad-dev-story", "bmad-code-review"])
 export async function handleWorkflowRoutes(
   requestUrl: URL,
   req: IncomingMessage,
-  res: ServerResponse
+  res: ServerResponse,
+  registry?: HarnessRegistryPort
 ): Promise<boolean> {
   const { artifactsRoot } = getProjectPaths()
   if (requestUrl.pathname === "/api/workflow/skip-step" && req.method === "POST") {
@@ -328,9 +328,9 @@ export async function handleWorkflowRoutes(
       await writeFile(skipFilePath, "", "utf8")
       res.writeHead(200, { "Content-Type": "application/json" })
       res.end(JSON.stringify({ status: "skipped", stepId }))
-    } catch (skipError) {
+    } catch {
       res.writeHead(500, { "Content-Type": "application/json" })
-      res.end(JSON.stringify({ error: String(skipError) }))
+      res.end(JSON.stringify({ error: "Failed to skip workflow step." }))
     }
     return true
   }
@@ -351,9 +351,9 @@ export async function handleWorkflowRoutes(
       }
       res.writeHead(200, { "Content-Type": "application/json" })
       res.end(JSON.stringify({ status: "unskipped", stepId }))
-    } catch (unskipError) {
+    } catch {
       res.writeHead(500, { "Content-Type": "application/json" })
-      res.end(JSON.stringify({ error: String(unskipError) }))
+      res.end(JSON.stringify({ error: "Failed to unskip workflow step." }))
     }
     return true
   }
@@ -370,9 +370,9 @@ export async function handleWorkflowRoutes(
         : []
       res.writeHead(200, { "Content-Type": "application/json" })
       res.end(JSON.stringify(files))
-    } catch (filesError) {
+    } catch {
       res.writeHead(500, { "Content-Type": "application/json" })
-      res.end(JSON.stringify({ error: String(filesError) }))
+      res.end(JSON.stringify({ error: "Failed to list artifact files." }))
     }
     return true
   }
@@ -390,9 +390,9 @@ export async function handleWorkflowRoutes(
       }
       res.writeHead(200, { "Content-Type": "application/json" })
       res.end(JSON.stringify(payload))
-    } catch (stepError) {
+    } catch {
       res.writeHead(500, { "Content-Type": "application/json" })
-      res.end(JSON.stringify({ error: String(stepError) }))
+      res.end(JSON.stringify({ error: "Failed to load workflow step details." }))
     }
     return true
   }
@@ -521,11 +521,11 @@ export async function handleWorkflowRoutes(
         storyId: session.storyId,
         epicId: getEpicIdFromStoryId(session.storyId),
         skill: session.skill,
-        model: session.model,
         status: "planned",
         startedAt: session.startedAt,
         endedAt: null,
-        usage: zeroUsage(),
+        usage: null,
+        model: "Unavailable",
         logPath: session.logPath,
         promptPath: session.promptPath,
         command: session.command,
@@ -533,14 +533,24 @@ export async function handleWorkflowRoutes(
       })
 
       try {
-        await startRuntimeSession(session, {
-          upsertSession: upsertAnalyticsSession,
-          toAnalyticsUpdate: sessionToAnalyticsUpdate,
-          persistSessionAnalytics,
-        })
-      } catch (startError) {
+        const acpSessionId = await startAcpWorkflowSession(
+          registry,
+          getProjectPaths().projectRoot,
+          prompt,
+          { skill, storyId, sprintStatusFile: getProjectPaths().sprintStatusFile }
+        )
+        session.acpSessionId = acpSessionId
+        session.status = "running"
+        session.startedAt = new Date().toISOString()
+        const acpState = acpSessionManager.get(acpSessionId)
+        const modelOption = acpState?.configOptions?.find((option) => option?.category === "model")
+        const reportedModel = typeof modelOption?.currentValue === "string" ? modelOption.currentValue.trim() : ""
+        session.model = reportedModel || "Unavailable"
+        runningAcpWorkflowSessions.add(session.id)
+        await upsertAnalyticsSession(sessionToAnalyticsUpdate(session))
+      } catch {
         session.status = "failed"
-        session.error = `Failed to start session: ${String(startError)}`
+        session.error = "Failed to start session."
         session.endedAt = new Date().toISOString()
         await upsertAnalyticsSession(sessionToAnalyticsUpdate(session))
         res.writeHead(500, { "Content-Type": "application/json" })
@@ -551,9 +561,9 @@ export async function handleWorkflowRoutes(
 
       res.writeHead(202, { "Content-Type": "application/json" })
       res.end(JSON.stringify({ status: "started", sessionId }))
-      } catch (runSkillError) {
+      } catch {
         res.writeHead(500, { "Content-Type": "application/json" })
-        res.end(JSON.stringify({ error: String(runSkillError) }))
+        res.end(JSON.stringify({ error: "Failed to run workflow skill." }))
       }
     })
     return true

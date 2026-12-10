@@ -38,9 +38,6 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
         working-directory: _bmad-ui
-      - name: Install Chromium
-        run: pnpm exec playwright install --with-deps chromium
-        working-directory: _bmad-ui
 
       - name: Lint
         run: pnpm check:lint

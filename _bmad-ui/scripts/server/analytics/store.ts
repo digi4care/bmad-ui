@@ -11,7 +11,7 @@ import {
 } from "../runtime/index.ts"
 import { SPRINT_STORY_STATUS_REGEX } from "../sprint/index.ts"
 import type { AgentSession, AnalyticsCostingData, SessionAnalyticsData } from "./costing.ts"
-import { parseTokenUsageFromLog, zeroUsage } from "./costing.ts"
+import { parseTokenUsageFromLog } from "./costing.ts"
 
 export function getAnalyticsStorePath(
   projectPaths: ReturnType<typeof getProjectPaths> = getProjectPaths()
@@ -198,22 +198,26 @@ async function readAnalyticsStoreFromPaths(
       // AgentSession format (copilot-cli sessions) — normalize
       const agentEntry = entry as unknown as AgentSession
       const sessionId = agentEntry.session_id || (entry as Record<string, string>).sessionId || key
+      const hasUsage =
+        agentEntry.premium_requests != null || agentEntry.tokens != null
       normalized[sessionId] = {
         sessionId,
         storyId: null,
         epicId: null,
         skill: agentEntry.agent || "general",
-        model: agentEntry.model || "unknown",
+        model: agentEntry.model || "Unavailable",
         status: agentEntry.status || "completed",
         startedAt: agentEntry.start_date || "",
         endedAt: agentEntry.end_date || null,
-        usage: {
-          requests: agentEntry.premium_requests || 0,
-          tokensIn: agentEntry.tokens?.input || 0,
-          tokensOut: agentEntry.tokens?.output || 0,
-          tokensCached: 0,
-          totalTokens: agentEntry.tokens?.total || 0,
-        },
+        usage: hasUsage
+          ? {
+              requests: agentEntry.premium_requests || 0,
+              tokensIn: agentEntry.tokens?.input || 0,
+              tokensOut: agentEntry.tokens?.output || 0,
+              tokensCached: 0,
+              totalTokens: agentEntry.tokens?.total || 0,
+            }
+          : null,
       }
     }
   }
@@ -246,7 +250,7 @@ export async function upsertAnalyticsSession(
     status: "planned",
     startedAt: new Date().toISOString(),
     endedAt: null,
-    usage: zeroUsage(),
+    usage: null,
   }
   store.sessions[update.sessionId] = { ...existing, ...update }
   await persistAnalyticsStore(store, projectPaths)
@@ -265,6 +269,8 @@ export function analyticsToRuntimeSession(s: SessionAnalyticsData): RuntimeSessi
     promptPath: s.promptPath ?? "",
     logPath: s.logPath ?? "",
     worktreePath: s.worktreePath ?? null,
+    acpSessionId: s.acpSessionId ?? null,
+    gitAutomation: s.gitAutomation ?? null,
     exitCode: s.exitCode ?? null,
     error: s.error ?? null,
     userMessages: s.userMessages ?? [],
@@ -287,6 +293,8 @@ export function sessionToAnalyticsUpdate(
     promptPath: session.promptPath,
     command: session.command,
     worktreePath: session.worktreePath,
+    acpSessionId: session.acpSessionId ?? null,
+    gitAutomation: session.gitAutomation ?? null,
     exitCode: session.exitCode,
     error: session.error,
     userMessages: session.userMessages,
@@ -350,7 +358,7 @@ export async function backfillAnalyticsStore(): Promise<void> {
   // Backfill sessions from runtime-state that have logs but no store entry
   for (const session of allSessions) {
     const existing = store.sessions[session.id]
-    if (existing && existing.usage.requests > 0) {
+    if (existing && (existing.usage?.requests ?? 0) > 0) {
       continue
     }
     const logPath = session.logPath
@@ -362,11 +370,11 @@ export async function backfillAnalyticsStore(): Promise<void> {
       const usage = parseTokenUsageFromLog(logContent)
       const hasChanged =
         !existing ||
-        existing.usage.requests !== usage.requests ||
-        existing.usage.totalTokens !== usage.totalTokens ||
-        existing.usage.tokensIn !== usage.tokensIn ||
-        existing.usage.tokensOut !== usage.tokensOut ||
-        existing.usage.tokensCached !== usage.tokensCached
+        existing.usage?.requests !== usage.requests ||
+        existing.usage?.totalTokens !== usage.totalTokens ||
+        existing.usage?.tokensIn !== usage.tokensIn ||
+        existing.usage?.tokensOut !== usage.tokensOut ||
+        existing.usage?.tokensCached !== usage.tokensCached
       if (!hasChanged) {
         continue
       }
@@ -430,10 +438,10 @@ export async function backfillAnalyticsStore(): Promise<void> {
     }
     const sessionId = filename.slice(0, filename.length - 4)
     const existing = store.sessions[sessionId]
-    if (existing && existing.usage.requests > 0) {
+    if (existing && (existing.usage?.requests ?? 0) > 0) {
       continue
     }
-    if (knownLogPaths.has(logPath) && existing?.usage.requests && existing.usage.requests > 0) {
+    if (knownLogPaths.has(logPath) && existing?.usage?.requests && existing.usage.requests > 0) {
       continue
     }
     try {
@@ -444,11 +452,11 @@ export async function backfillAnalyticsStore(): Promise<void> {
       }
       const hasChanged =
         !existing ||
-        existing.usage.requests !== usage.requests ||
-        existing.usage.totalTokens !== usage.totalTokens ||
-        existing.usage.tokensIn !== usage.tokensIn ||
-        existing.usage.tokensOut !== usage.tokensOut ||
-        existing.usage.tokensCached !== usage.tokensCached
+        existing.usage?.requests !== usage.requests ||
+        existing.usage?.totalTokens !== usage.totalTokens ||
+        existing.usage?.tokensIn !== usage.tokensIn ||
+        existing.usage?.tokensOut !== usage.tokensOut ||
+        existing.usage?.tokensCached !== usage.tokensCached
       if (!hasChanged) {
         continue
       }

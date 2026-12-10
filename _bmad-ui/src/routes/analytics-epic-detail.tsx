@@ -26,8 +26,8 @@ function AnalyticsEpicDetailPage() {
   const epicStories = data.stories.filter((s) => s.epicId === epicId)
   const epicSessions = data.sessions.filter((s) => s.epicId === epicId)
 
-  const maxStoryTotal = Math.max(...epicStories.map((s) => s.usage.totalTokens), 1)
-  const maxSessionTotal = Math.max(...epicSessions.map((s) => s.usage.totalTokens), 1)
+  const maxStoryTotal = Math.max(...epicStories.map((s) => s.usage?.totalTokens ?? 0), 1)
+  const maxSessionTotal = Math.max(...epicSessions.map((s) => s.usage?.totalTokens ?? 0), 1)
 
   return (
     <main className="screen">
@@ -37,13 +37,23 @@ function AnalyticsEpicDetailPage() {
         <AnalyticsCostBanner costing={data.costing} />
         {epic && (
           <div className="stat-grid">
-            <StatCard label="Requests" value={formatNumber(epic.usage.requests, 2)} />
+            <StatCard
+              label="Requests"
+              value={epic.usage ? formatNumber(epic.usage.requests, 2) : "Unavailable"}
+            />
             <StatCard
               label="Total Tokens"
-              sub={`↑${formatNumber(epic.usage.tokensIn)} ↓${formatNumber(epic.usage.tokensOut)}`}
-              value={formatNumber(epic.usage.totalTokens)}
+              sub={
+                epic.usage
+                  ? `↑${formatNumber(epic.usage.tokensIn)} ↓${formatNumber(epic.usage.tokensOut)}`
+                  : undefined
+              }
+              value={epic.usage ? formatNumber(epic.usage.totalTokens) : "Unavailable"}
             />
-            <StatCard label="Cached Tokens" value={formatNumber(epic.usage.tokensCached)} />
+            <StatCard
+              label="Cached Tokens"
+              value={epic.usage ? formatNumber(epic.usage.tokensCached) : "Unavailable"}
+            />
             <StatCard label="Stories" value={String(epic.storyCount)} />
             <StatCard label="Sessions" value={String(epic.sessionCount)} />
           </div>
@@ -78,8 +88,12 @@ function AnalyticsEpicDetailPage() {
                         {story.storyId}
                       </Link>
                     </td>
-                    <td className="num-col">{formatNumber(story.usage.requests, 2)}</td>
-                    <td className="num-col bold">{formatNumber(story.usage.totalTokens)}</td>
+                    <td className="num-col">
+                      {story.usage ? formatNumber(story.usage.requests, 2) : "Unavailable"}
+                    </td>
+                    <td className="num-col bold">
+                      {story.usage ? formatNumber(story.usage.totalTokens) : "Unavailable"}
+                    </td>
                     <td className="num-col">
                       <UsageCell usage={story.usage} />
                     </td>
@@ -127,8 +141,12 @@ function AnalyticsEpicDetailPage() {
                     <td>
                       <span className="mono muted">{session.model}</span>
                     </td>
-                    <td className="num-col">{formatNumber(session.usage.requests, 2)}</td>
-                    <td className="num-col bold">{formatNumber(session.usage.totalTokens)}</td>
+                    <td className="num-col">
+                      {session.usage ? formatNumber(session.usage.requests, 2) : "Unavailable"}
+                    </td>
+                    <td className="num-col bold">
+                      {session.usage ? formatNumber(session.usage.totalTokens) : "Unavailable"}
+                    </td>
                     <td className="num-col">
                       <UsageCell usage={session.usage} />
                     </td>
