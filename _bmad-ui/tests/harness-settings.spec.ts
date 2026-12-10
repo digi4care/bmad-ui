@@ -72,7 +72,7 @@ async function mockProjectGitSettings(page: Page, activeProject: ProjectRecord |
   return { enabledByProject, writes }
 }
 
-test("Git automation settings require an active project", async ({ page }) => {
+test("@global-app Git automation settings require an active project", async ({ page }) => {
   await page.route("**/api/harnesses**", async (route) => {
     await route.fulfill({ json: { harnesses: [] } })
   })
@@ -92,7 +92,7 @@ test("Git automation settings require an active project", async ({ page }) => {
   await expect(page.getByRole("heading", { name: "Choose a project" })).toBeVisible()
 })
 
-test("Git automation opt-in is scoped to the active project", async ({ page }) => {
+test("@global-app Git automation opt-in is scoped to the active project", async ({ page }) => {
   await page.route("**/api/harnesses**", async (route) => {
     await route.fulfill({ json: { harnesses: [] } })
   })
