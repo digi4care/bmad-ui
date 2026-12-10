@@ -80,3 +80,55 @@ jobs:
             PR_NUMBER="${{ github.event.number }}"
             echo "| PR | #${PR_NUMBER} |" >> $GITHUB_STEP_SUMMARY
           fi
+          echo "| E2E platform | ubuntu-latest / Node 24 (Validate job only) |" >> $GITHUB_STEP_SUMMARY
+
+  cross-platform:
+    name: Cross-platform runtime (${{ matrix.os }}, Node ${{ matrix.node-version }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        node-version: ["24", "26"]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: _bmad-ui/package.json
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: "pnpm"
+          cache-dependency-path: _bmad-ui/pnpm-lock.yaml
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+        working-directory: _bmad-ui
+
+      - name: Focused cross-platform runtime tests
+        working-directory: _bmad-ui
+        shell: bash
+        run: |
+          pnpm exec vitest run scripts/server/platform-paths.test.ts scripts/server/project-context.test.ts scripts/server/harness-connection.test.ts
+          node --test scripts/server/runtime/sessions.lifecycle.node-test.mjs
+
+      - name: Summary
+        if: always()
+        shell: bash
+        run: |
+          echo "## Cross-platform runtime — ${{ job.status }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Field | Value |" >> "$GITHUB_STEP_SUMMARY"
+          echo "|---|---|" >> "$GITHUB_STEP_SUMMARY"
+          echo "| OS | \`${{ matrix.os }}\` |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Node | \`${{ matrix.node-version }}\` |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Tests | platform-paths, project-context, harness-connection, sessions.lifecycle |" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "Browser E2E (Playwright) runs only on ubuntu-latest / Node 24 in the Validate job; it is intentionally omitted from this cross-platform matrix." >> "$GITHUB_STEP_SUMMARY"
