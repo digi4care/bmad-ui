@@ -296,6 +296,30 @@ test("New Chat loads only enabled ACP harnesses and starts in the selected proje
   expect(startBody).toEqual({ harnessId: HARNESS_B.id })
 })
 
+test("New Chat starts an ACP session in local mode without a selected project", async ({ page }) => {
+  await installEventSourceMock(page)
+  let startBody: unknown
+  await mockGlobalApis(page, {
+    snapshot: SESSION_SNAPSHOT,
+    onStart: async (route) => {
+      startBody = route.request().postDataJSON()
+      await route.fulfill({ status: 201, json: { sessionId: SESSION_ID } })
+    },
+  })
+  await page.goto("/")
+  const dialog = await openNewChat(page)
+  await expect(dialog.locator(".new-chat-acp-project")).toHaveText("Current workspace")
+  await expect(dialog.getByLabel("Harness")).toHaveValue(HARNESS_A.id)
+
+  const startButton = dialog.getByRole("button", { name: "Start session" })
+  await expect(startButton).toBeEnabled()
+  await startButton.click()
+
+  await expect(page).toHaveURL(new RegExp(`/session/${SESSION_ID}$`))
+  await expect(page.getByText(HARNESS_A.label, { exact: true })).toBeVisible()
+  expect(startBody).toEqual({ harnessId: HARNESS_A.id })
+})
+
 test("Harness request failures retry into the no-enabled-harness state @global-app", async ({ page }) => {
   let shouldFailHarnessRequest = true
   await mockGlobalApis(page, {

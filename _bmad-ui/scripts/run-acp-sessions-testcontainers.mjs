@@ -37,7 +37,7 @@ function runPlaywright(endpoint) {
     ...process.env,
     PW_TEST_CONNECT_WS_ENDPOINT: endpoint,
     PW_TEST_CONNECT_EXPOSE_NETWORK: LOOPBACK_HOST,
-    PLAYWRIGHT_GLOBAL_APP: "1",
+    PLAYWRIGHT_GLOBAL_APP: process.env.PLAYWRIGHT_GLOBAL_APP ?? "1",
     PLAYWRIGHT_PORT: "5187",
   }
   delete env.PLAYWRIGHT_EXECUTABLE_PATH
@@ -45,7 +45,7 @@ function runPlaywright(endpoint) {
   return new Promise((resolveExitCode, reject) => {
     const runner = spawn(
       process.execPath,
-      [PLAYWRIGHT_CLI, "test", ACP_SPEC],
+      [PLAYWRIGHT_CLI, "test", ACP_SPEC, ...process.argv.slice(2)],
       {
         cwd: PROJECT_ROOT,
         env,

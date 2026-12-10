@@ -436,11 +436,13 @@ function NewChatFlyout(props: {
                   ))}
                 </select>
                 <p className="new-chat-acp-project" title={activeProject?.path}>
-                  Project: {activeProject?.name ?? "No project selected"}
+                  {IS_GLOBAL_APP
+                    ? `Project: ${activeProject?.name ?? "No project selected"}`
+                    : "Current workspace"}
                 </p>
                 <button
                   className="cta new-chat-submit"
-                  disabled={startingAcp || !activeProject || !selectedHarnessId}
+                  disabled={startingAcp || (IS_GLOBAL_APP && !activeProject) || !selectedHarnessId}
                   onClick={() => void startAcpSession()}
                   type="button"
                 >
