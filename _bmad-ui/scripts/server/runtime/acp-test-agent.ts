@@ -22,7 +22,7 @@ export type FakeAgentCapture = {
 
 export function fakeAcpAgentScript(
   capturePath: string,
-  mode: "stream" | "cancel" | "prompt-error" | "permission" | "session-options"
+  mode: "stream" | "cancel" | "prompt-error" | "permission" | "session-options" | "session-options-no-mode-update" | "session-options-config-rejected"
 ) {
   const sdkUrl = import.meta.resolve("@agentclientprotocol/sdk")
   return `
@@ -64,7 +64,7 @@ app.onRequest(acp.methods.agent.session.new, async ({ params, client }) => {
   }
   const sessionId = "test-acp-session"
   await save({ cwd: sessionCwd, pid: process.pid, orphanPid: orphanChild?.pid })
-  if (mode !== "session-options") return { sessionId }
+  if (!mode.startsWith("session-options")) return { sessionId }
 
   const modes = {
     availableModes: [
@@ -110,14 +110,29 @@ app.onRequest(acp.methods.agent.session.new, async ({ params, client }) => {
 })
 app.onRequest(acp.methods.agent.session.setMode, async ({ params, client }) => {
   await appendCapture("setModeRequests", params)
-  await client.notify(acp.methods.client.session.update, {
-    sessionId: params.sessionId,
-    update: { sessionUpdate: "current_mode_update", currentModeId: params.modeId },
-  })
+  if (mode !== "session-options-no-mode-update") {
+    await client.notify(acp.methods.client.session.update, {
+      sessionId: params.sessionId,
+      update: { sessionUpdate: "current_mode_update", currentModeId: params.modeId },
+    })
+  }
   return {}
 })
 app.onRequest(acp.methods.agent.session.setConfigOption, async ({ params, client }) => {
   await appendCapture("setConfigOptionRequests", params)
+  if (mode === "session-options-config-rejected" && params.configId === "model") {
+    setTimeout(() => {
+      const changedOptions = sessionConfigOptions.map((option) =>
+        option.id === "reasoning-effort" ? { ...option, currentValue: "high" } : option
+      )
+      sessionConfigOptions = changedOptions
+      void client.notify(acp.methods.client.session.update, {
+        sessionId: params.sessionId,
+        update: { sessionUpdate: "config_option_update", configOptions: changedOptions },
+      })
+    }, 50)
+    throw new Error("FAKE_CONFIG_OPTION_REJECTION")
+  }
   const updatedOptions = sessionConfigOptions.map((option) =>
     option.id === params.configId ? { ...option, currentValue: params.value } : option
   )

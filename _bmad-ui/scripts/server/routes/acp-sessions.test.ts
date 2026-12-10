@@ -20,7 +20,7 @@ let server: ReturnType<typeof createServer> | null = null
 const sessionManagers = new Set<AcpSessionManager>()
 
 async function createFixture(
-  mode: "stream" | "cancel" | "prompt-error" | "permission" | "session-options",
+  mode: "stream" | "cancel" | "prompt-error" | "permission" | "session-options" | "session-options-no-mode-update" | "session-options-config-rejected",
   initialSessionManager: AcpSessionManager = new AcpSessionManager()
 ) {
   sessionManagers.add(initialSessionManager)
@@ -433,6 +433,111 @@ describe("ACP session API", () => {
       await reader?.cancel().catch(() => undefined)
     }
   }, 10_000)
+
+  it("updates the session snapshot and SSE mode state when setMode omits its notification", async () => {
+    const fixture = await createFixture("session-options-no-mode-update")
+    const sessionId = await startSession(fixture.origin, fixture.harness.id)
+    const sessionUrl = `${fixture.origin}/api/acp/sessions/${encodeURIComponent(sessionId)}`
+    const eventsResponse = await fetch(`${sessionUrl}/events`)
+    const reader = eventsResponse.body?.getReader()
+    try {
+      expect(eventsResponse.status).toBe(200)
+      if (!reader) throw new Error("ACP event stream did not have a response body")
+      const nextEvent = createEventReader(reader)
+      await nextEventWithin(nextEvent)
+      await nextEventWithin(nextEvent)
+
+      const modeResponse = await fetch(`${sessionUrl}/mode`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ modeId: "fast" }),
+      })
+      expect(modeResponse.status).toBe(202)
+      const capture = await waitForCapture(
+        fixture.capturePath,
+        (value) => value.setModeRequests?.length === 1
+      )
+      expect(capture.setModeRequests).toEqual([
+        { sessionId: "test-acp-session", modeId: "fast" },
+      ])
+
+      const modeEvent = await nextEventWithin(nextEvent).then(
+        (event) => event,
+        () => null
+      )
+      const snapshotResponse = await fetch(sessionUrl)
+      expect(snapshotResponse.status).toBe(200)
+      const snapshot = (await snapshotResponse.json()) as {
+        session: { modes: { currentModeId: string } }
+      }
+      expect(snapshot.session.modes.currentModeId).toBe("fast")
+      expect(modeEvent).toEqual({
+        seq: 2,
+        type: "current_mode_update",
+        currentModeId: "fast",
+      })
+    } finally {
+      await reader?.cancel().catch(() => undefined)
+    }
+  }, 10_000)
+
+  it("applies later config updates after setConfigOption rejects", async () => {
+    const fixture = await createFixture("session-options-config-rejected")
+    const sessionId = await startSession(fixture.origin, fixture.harness.id)
+    const sessionUrl = `${fixture.origin}/api/acp/sessions/${encodeURIComponent(sessionId)}`
+    const eventsResponse = await fetch(`${sessionUrl}/events`)
+    const reader = eventsResponse.body?.getReader()
+    try {
+      expect(eventsResponse.status).toBe(200)
+      if (!reader) throw new Error("ACP event stream did not have a response body")
+      const nextEvent = createEventReader(reader)
+      await nextEventWithin(nextEvent)
+      await nextEventWithin(nextEvent)
+
+      const optionResponse = await fetch(`${sessionUrl}/config-option`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ configId: "model", value: "model-b" }),
+      })
+      expect(optionResponse.status).toBe(500)
+      const capture = await waitForCapture(
+        fixture.capturePath,
+        (value) => value.setConfigOptionRequests?.length === 1
+      )
+      expect(capture.setConfigOptionRequests).toEqual([
+        {
+          sessionId: "test-acp-session",
+          configId: "model",
+          value: "model-b",
+        },
+      ])
+
+      const optionEvent = await nextEventWithin(nextEvent).then(
+        (event) => event,
+        () => null
+      )
+      const snapshotResponse = await fetch(sessionUrl)
+      expect(snapshotResponse.status).toBe(200)
+      const snapshot = (await snapshotResponse.json()) as {
+        session: { configOptions: Array<{ id: string; currentValue: string }> }
+      }
+      expect(snapshot.session.configOptions).toMatchObject([
+        { id: "model", currentValue: "model-a" },
+        { id: "reasoning-effort", currentValue: "high" },
+      ])
+      expect(optionEvent).toMatchObject({
+        seq: 2,
+        type: "config_option_update",
+        configOptions: [
+          { id: "model", currentValue: "model-a" },
+          { id: "reasoning-effort", currentValue: "high" },
+        ],
+      })
+    } finally {
+      await reader?.cancel().catch(() => undefined)
+    }
+  }, 10_000)
+
 
 
   it("streams typed output and preserves the owner and process across disconnect and project switch", async () => {
