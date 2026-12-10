@@ -39,7 +39,7 @@ On Linux, relative XDG directory values are ignored in favor of the defaults. On
 
 ### Configure an ACP harness
 
-In the app, open **Settings → ACP harnesses** and add a harness with its display name, executable command, and arguments (one per line). The app launches the configured command directly, without a shell, passing each argument as a separate value; shell expansion, pipes, and operators are not supported. The optional working directory must resolve inside the active project. Optional environment variables can also be added; they are passed to the harness process and are not shown after saving. Any executable can be saved, but **Test connection** verifies ACP initialization over stdio, so configure an ACP-compatible agent. Enable the harness if it should be available for ACP use.
+In the app, open **Settings → ACP harnesses** and add a harness with its display name, executable command, and arguments (one per line). The app launches the configured command directly, without a shell, passing each argument as a separate value; shell expansion, pipes, and operators are not supported. The optional working directory must resolve inside the active project. Optional environment variables can also be added; they are passed to the harness process, and their values are not shown after saving (variable names and status remain visible). Any executable can be saved, but **Test connection** verifies ACP initialization over stdio, so configure an ACP-compatible agent. Enable the harness if it should be available for ACP use.
 
 `node bin/bmad-ui.mjs status` reports service status; `node bin/bmad-ui.mjs stop` requests a graceful stop.
 
