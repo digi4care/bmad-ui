@@ -185,9 +185,10 @@ describe("selected ACP code-review status lifecycle", () => {
     const acpSessionId = acpSessionManager.list().find((session) => session.projectRoot === fixture.projectRoot)?.id
     expect(acpSessionId).toBeDefined()
     const completion = await waitForPromptCompletion(acpSessionId as string)
+    expect(completion).toMatchObject({ type: "prompt_completed", stopReason: "end_turn" })
+    await waitForStoryStatus(sprintStatusFile, storyId, "done")
     const statusAtCompletion = await readFile(sprintStatusFile, "utf8")
 
-    expect(completion).toMatchObject({ type: "prompt_completed", stopReason: "end_turn" })
     expect(statusAtStart).toMatch(new RegExp(`^${storyId}: in-progress$`, "m"))
     expect(statusAtCompletion).toMatch(new RegExp(`^${storyId}: done$`, "m"))
   }, 10_000)
