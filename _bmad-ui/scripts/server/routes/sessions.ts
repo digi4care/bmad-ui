@@ -5,7 +5,6 @@ import path from "node:path"
 import { z } from "zod"
 import {
   analyticsToRuntimeSession,
-  persistSessionAnalytics,
   readAnalyticsStore,
   sessionToAnalyticsUpdate,
   upsertAnalyticsSession,
@@ -14,16 +13,17 @@ import { loadStoryDependencies } from "../epics/index.ts"
 import { buildSessionDetailPayload, readOptionalTextFile } from "../logs/index.ts"
 import { getProjectPaths } from "../paths.ts"
 import {
-  buildAgentCommand,
   ensureRunningProcessStateIsFresh,
   markZombieAnalyticsSessionsFailed,
   resetRunningProcessState,
   runningProcess,
   runningSessionProcesses,
-  startRuntimeSession,
 } from "../runtime/index.ts"
 import { withProjectTransition } from "../project-registry.ts"
 import { parseJsonBody } from "./utils.ts"
+import { acpSessionManager } from "../acp-session-manager.ts"
+import { runningAcpWorkflowSessions, startAcpWorkflowSession } from "../acp-workflow-bridge.ts"
+import type { HarnessRegistryPort } from "./harnesses.ts"
 
 const SESSION_DETAIL_PATH_REGEX = /^\/api\/session\/([^/]+)$/
 const SESSION_EVENTS_PATH_REGEX = /^\/api\/events\/session\/([^/]+)$/
@@ -36,7 +36,8 @@ const sessionInputSchema = z.object({ message: z.string().optional() })
 export async function handleSessionRoutes(
   requestUrl: URL,
   req: IncomingMessage,
-  res: ServerResponse
+  res: ServerResponse,
+  registry?: HarnessRegistryPort
 ): Promise<boolean> {
   const runtimeLogsDir = path.join(getProjectPaths().agentsDir, "logs")
   const sessionDetailMatch = SESSION_DETAIL_PATH_REGEX.exec(requestUrl.pathname)
@@ -56,9 +57,9 @@ export async function handleSessionRoutes(
       }
       res.writeHead(200, { "Content-Type": "application/json" })
       res.end(JSON.stringify(payload))
-    } catch (sessionError) {
+    } catch {
       res.writeHead(500, { "Content-Type": "application/json" })
-      res.end(JSON.stringify({ error: String(sessionError) }))
+      res.end(JSON.stringify({ error: "Failed to load session details." }))
     }
     return true
   }
@@ -94,8 +95,8 @@ export async function handleSessionRoutes(
           lastPayload = nextPayload
           res.write(`data: ${nextPayload}\n\n`)
         }
-      } catch (error) {
-        res.write(`event: error\ndata: ${JSON.stringify({ error: String(error) })}\n\n`)
+      } catch {
+        res.write(`event: error\ndata: ${JSON.stringify({ error: "Failed to load session events." })}\n\n`)
       }
     }
 
@@ -159,22 +160,33 @@ export async function handleSessionRoutes(
 
           session.promptPath = followUpPromptPath
           session.logPath = followUpLogPath
-          session.command = buildAgentCommand(session.model, followUpPromptPath)
           session.status = "planned"
           session.exitCode = null
           session.error = null
           session.endedAt = null
           await upsertAnalyticsSession(sessionToAnalyticsUpdate(session))
-
           try {
-            await startRuntimeSession(session, {
-              upsertSession: upsertAnalyticsSession,
-              toAnalyticsUpdate: sessionToAnalyticsUpdate,
-              persistSessionAnalytics,
-            })
-          } catch (restartError) {
+            const promptText = followUpContent
+            const acpSessionId = await startAcpWorkflowSession(registry, getProjectPaths().projectRoot, promptText)
+            session.acpSessionId = acpSessionId
+            session.status = "running"
+            session.startedAt = new Date().toISOString()
+            const acpState = acpSessionManager.get(acpSessionId)
+            const configOptions = acpState?.configOptions
+            const modelOption = Array.isArray(configOptions)
+              ? configOptions.find((option) => {
+                  if (!option || typeof option !== "object") return false
+                  if (!("category" in option)) return false
+                  return option.category === "model"
+                })
+              : undefined
+            const currentValue = modelOption && typeof modelOption === "object" && "currentValue" in modelOption ? modelOption.currentValue : undefined
+            const reportedModel = typeof currentValue === "string" ? currentValue.trim() : ""
+            if (reportedModel) session.model = reportedModel
+            await upsertAnalyticsSession(sessionToAnalyticsUpdate(session))
+          } catch {
             session.status = "failed"
-            session.error = `Failed to restart session: ${String(restartError)}`
+            session.error = "Failed to restart session."
             session.endedAt = new Date().toISOString()
             await upsertAnalyticsSession(sessionToAnalyticsUpdate(session))
             res.writeHead(500, { "Content-Type": "application/json" })
@@ -202,14 +214,30 @@ export async function handleSessionRoutes(
           flag: "a",
         })
 
-        processForSession.stdin.write(`${message}\n`)
+        if (session.acpSessionId) {
+          try {
+            const { acpSessionManager } = await import("../acp-session-manager.ts")
+            acpSessionManager.enqueuePrompt(session.acpSessionId, message)
+          } catch {
+            session.status = "failed"
+            session.error = "Failed to send follow-up."
+            await upsertAnalyticsSession(sessionToAnalyticsUpdate(session))
+            res.writeHead(500, { "Content-Type": "application/json" })
+            res.end(JSON.stringify({ error: session.error }))
+            return true
+          }
+        } else if (processForSession?.stdin && !processForSession.stdin.destroyed) {
+          processForSession.stdin.write(`${message}\n`)
+        } else {
+          // fallback to new ACP session
+        }
 
         res.writeHead(202, { "Content-Type": "application/json" })
         res.end(JSON.stringify({ status: "sent", message: userMessage }))
       })
-    } catch (sessionInputError) {
+    } catch {
       res.writeHead(500, { "Content-Type": "application/json" })
-      res.end(JSON.stringify({ error: String(sessionInputError) }))
+      res.end(JSON.stringify({ error: "Failed to process session input." }))
     }
     return true
   }
@@ -270,14 +298,20 @@ export async function handleSessionRoutes(
         }
 
         try {
-          await startRuntimeSession(session, {
-            upsertSession: upsertAnalyticsSession,
-            toAnalyticsUpdate: sessionToAnalyticsUpdate,
-            persistSessionAnalytics,
-          })
-        } catch (worktreeError) {
+          const promptText = await (await import("node:fs/promises")).readFile(session.promptPath, "utf8").catch(() => "")
+          const acpSessionId = await startAcpWorkflowSession(registry, getProjectPaths().projectRoot, promptText || `/${session.skill}`)
+          session.acpSessionId = acpSessionId
+          session.status = "running"
+          session.startedAt = new Date().toISOString()
+          const acpState = acpSessionManager.get(acpSessionId)
+          const modelOption = acpState?.configOptions?.find((option) => option?.category === "model")
+          const reportedModel = typeof modelOption?.currentValue === "string" ? modelOption.currentValue.trim() : ""
+          session.model = reportedModel || "Unavailable"
+          runningAcpWorkflowSessions.add(session.id)
+          await upsertAnalyticsSession(sessionToAnalyticsUpdate(session))
+        } catch {
           session.status = "failed"
-          session.error = `Failed to start session: ${String(worktreeError)}`
+          session.error = "Failed to start session."
           session.endedAt = new Date().toISOString()
           await upsertAnalyticsSession(sessionToAnalyticsUpdate(session))
           res.writeHead(500, { "Content-Type": "application/json" })
@@ -288,9 +322,9 @@ export async function handleSessionRoutes(
         res.writeHead(202, { "Content-Type": "application/json" })
         res.end(JSON.stringify({ status: "started", sessionId }))
       })
-    } catch (sessionStartError) {
+    } catch {
       res.writeHead(500, { "Content-Type": "application/json" })
-      res.end(JSON.stringify({ error: String(sessionStartError) }))
+      res.end(JSON.stringify({ error: "Failed to start session." }))
     }
     return true
   }
@@ -319,20 +353,27 @@ export async function handleSessionRoutes(
           }
           processForSession.kill()
         }
+        if (session.acpSessionId) {
+          try {
+            const { acpSessionManager } = await import("../acp-session-manager.ts")
+            acpSessionManager.cancel(session.acpSessionId)
+          } catch {
+            // ignore
+          }
+        }
 
         session.status = "cancelled"
         session.error = "Cancelled by user"
         session.endedAt = new Date().toISOString()
         session.exitCode = session.exitCode ?? -1
         await upsertAnalyticsSession(sessionToAnalyticsUpdate(session))
-        await persistSessionAnalytics(session)
 
         res.writeHead(200, { "Content-Type": "application/json" })
         res.end(JSON.stringify({ status: "aborted", sessionId }))
       })
-    } catch (sessionAbortError) {
+    } catch {
       res.writeHead(500, { "Content-Type": "application/json" })
-      res.end(JSON.stringify({ error: String(sessionAbortError) }))
+      res.end(JSON.stringify({ error: "Failed to abort session." }))
     }
     return true
   }

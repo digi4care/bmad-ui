@@ -1,17 +1,27 @@
 import type { IncomingMessage, ServerResponse } from "node:http"
 import { Readable } from "node:stream"
-import type * as RuntimeModule from "../runtime/index.ts"
+import type { HarnessRuntimeConfig } from "../harness-registry.ts"
+import { runningAcpWorkflowSessions } from "../acp-workflow-bridge.ts"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { getActiveProjectRoot, setActiveProjectRoot } from "../project-context.ts"
 import { withProjectTransition } from "../project-registry.ts"
-import { runningSessionProcesses } from "../runtime/index.ts"
 import { handleSessionRoutes } from "./sessions.ts"
+import type { HarnessRegistryPort } from "./harnesses.ts"
 
 const gates = vi.hoisted(() => ({
   analyticsReadRoots: [] as string[],
-  runtimeStartRoots: [] as string[],
-  analyticsPersistRoots: [] as string[],
   analyticsUpdateRoots: [] as string[],
+  acpStartCalls: [] as Array<{ harnessId: string; projectRoot: string }>,
+}))
+vi.mock("../acp-session-manager.ts", () => ({
+  acpSessionManager: {
+    start: vi.fn(async (harness: { id: string }, projectRoot: string) => {
+      gates.acpStartCalls.push({ harnessId: harness.id, projectRoot })
+      return { id: "acp-session-1" }
+    }),
+    get: vi.fn(() => ({ configOptions: [] })),
+    enqueuePrompt: vi.fn(),
+  },
 }))
 
 vi.mock("../analytics/index.ts", () => ({
@@ -31,9 +41,6 @@ vi.mock("../analytics/index.ts", () => ({
     error: null,
     userMessages: [],
   }),
-  persistSessionAnalytics: vi.fn(async () => {
-    gates.analyticsPersistRoots.push(getActiveProjectRoot() ?? "")
-  }),
   readAnalyticsStore: vi.fn(async () => {
     const root = getActiveProjectRoot() ?? ""
     gates.analyticsReadRoots.push(root)
@@ -52,25 +59,13 @@ vi.mock("../analytics/index.ts", () => ({
   }),
 }))
 
-vi.mock("../runtime/index.ts", async (importOriginal) => {
-  const runtime = await importOriginal<typeof RuntimeModule>()
-  return {
-    ...runtime,
-    ensureRunningProcessStateIsFresh: vi.fn(),
-    startRuntimeSession: vi.fn(async (session: { id: string }) => {
-      gates.runtimeStartRoots.push(getActiveProjectRoot() ?? "")
-      runningSessionProcesses.set(session.id, {} as never)
-    }),
-  }
-})
 
 afterEach(() => {
   setActiveProjectRoot(null)
-  runningSessionProcesses.clear()
+  runningAcpWorkflowSessions.clear()
   gates.analyticsReadRoots.length = 0
-  gates.runtimeStartRoots.length = 0
-  gates.analyticsPersistRoots.length = 0
   gates.analyticsUpdateRoots.length = 0
+  gates.acpStartCalls.length = 0
 })
 
 function response() {
@@ -93,6 +88,45 @@ function postRequest(): IncomingMessage {
   req.method = "POST"
   return req as IncomingMessage
 }
+function createSelectedHarnessRegistry() {
+  const selectedHarness: HarnessRuntimeConfig = {
+    id: "9f2ac33d-5e1b-4b24-8e99-52ae06a5d170",
+    label: "Selected ACP",
+    command: process.execPath,
+    args: [],
+    cwd: null,
+    enabled: true,
+    env: {},
+  }
+  const disabledHarness: HarnessRuntimeConfig = {
+    ...selectedHarness,
+    id: "61d8e86f-5079-4bab-9025-45da1e7a5a68",
+    label: "Disabled ACP",
+    enabled: false,
+  }
+  const harnesses = new Map([
+    [selectedHarness.id, selectedHarness],
+    [disabledHarness.id, disabledHarness],
+  ])
+  const registry: HarnessRegistryPort = {
+    list: async () => [disabledHarness, selectedHarness],
+    create: async (input) => input,
+    update: async (_id, input) => input,
+    setEnabled: async (id, enabled) => {
+      const harness = harnesses.get(id)
+      if (!harness) throw new Error("Harness not found")
+      return { ...harness, enabled }
+    },
+    remove: async () => true,
+    getRuntimeConfig: async (id) => {
+      const harness = harnesses.get(id)
+      if (!harness) throw new Error("Harness not found")
+      return harness
+    },
+  }
+  return { registry, selectedHarness }
+}
+
 
 describe("session project transition coordination", () => {
   it("queues a planned start behind a project transition and reads the selected project", async () => {
@@ -109,22 +143,29 @@ describe("session project transition coordination", () => {
     })
     await transitionStarted.promise
 
+    const { registry, selectedHarness } = createSelectedHarnessRegistry()
     const startResponse = response()
     const start = handleSessionRoutes(
       new URL("http://localhost/api/session/session-1/start"),
       postRequest(),
-      startResponse.res
+      startResponse.res,
+      registry
     )
 
-    expect(gates.analyticsReadRoots).toEqual([])
-    expect(gates.runtimeStartRoots).toEqual([])
+    const preReleaseAnalyticsReadRoots = [...gates.analyticsReadRoots]
+    const preReleaseAcpStartCalls = [...gates.acpStartCalls]
 
     releaseTransition.resolve()
     await Promise.all([transition, start])
 
+    expect(preReleaseAnalyticsReadRoots).toEqual([])
+    expect(preReleaseAcpStartCalls).toEqual([])
+
     expect(startResponse.statusCode).toBe(202)
     expect(gates.analyticsReadRoots).toEqual([projectB])
-    expect(gates.runtimeStartRoots).toEqual([projectB])
+    expect(gates.acpStartCalls).toEqual([
+      { harnessId: selectedHarness.id, projectRoot: projectB },
+    ])
   })
   it("serializes abort reads, cancellation, and persistence across a project transition", async () => {
     const projectA = "/projects/alpha"
@@ -147,14 +188,15 @@ describe("session project transition coordination", () => {
       abortResponse.res
     )
 
-    expect(gates.analyticsReadRoots).toEqual([])
+    const preReleaseAnalyticsReadRoots = [...gates.analyticsReadRoots]
+
     releaseTransition.resolve()
     const [abortHandled] = await Promise.all([abort, transition])
+    expect(preReleaseAnalyticsReadRoots).toEqual([])
     expect(abortHandled).toBe(true)
 
     expect(abortResponse.statusCode).toBe(200)
     expect(gates.analyticsReadRoots).toEqual([projectB])
     expect(gates.analyticsUpdateRoots).toEqual([projectB])
-    expect(gates.analyticsPersistRoots).toEqual([projectB])
   })
 })

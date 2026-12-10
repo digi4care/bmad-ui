@@ -2,7 +2,7 @@ import { existsSync } from "node:fs"
 import { readFile } from "node:fs/promises"
 import { runningSessionProcesses } from "../runtime/index.ts"
 import type { AgentSession, SessionAnalyticsData, TokenUsageData } from "./costing.ts"
-import { addUsage, normalizeAnalyticsCosting, zeroUsage } from "./costing.ts"
+import { addUsage, normalizeAnalyticsCosting } from "./costing.ts"
 import { backfillAnalyticsStore, getAnalyticsStorePaths, readAnalyticsStore } from "./store.ts"
 
 export const ANALYTICS_OLD_STYLE_SESSION_REGEX = /^(\d+)-(\d+)-(.+)$/
@@ -138,18 +138,23 @@ export function deduplicateSessions(sessions: SessionAnalyticsData[]): SessionAn
         uuid.skill === wf.skill || uuid.skill === "general" || wf.skill === "general"
 
       if (timeDiff <= SESSION_DEDUP_WINDOW_MS && sameSkill) {
-        // Merge: enrich workflow entry with UUID's token data if richer
-        if (
-          uuid.usage.totalTokens > wf.usage.totalTokens ||
-          uuid.usage.requests > wf.usage.requests
-        ) {
-          wf.usage = {
-            ...wf.usage,
-            tokensIn: Math.max(wf.usage.tokensIn, uuid.usage.tokensIn),
-            tokensOut: Math.max(wf.usage.tokensOut, uuid.usage.tokensOut),
-            tokensCached: Math.max(wf.usage.tokensCached ?? 0, uuid.usage.tokensCached ?? 0),
-            totalTokens: Math.max(wf.usage.totalTokens, uuid.usage.totalTokens),
-            requests: Math.max(wf.usage.requests, uuid.usage.requests),
+        // Merge: enrich workflow entry with UUID's token data if richer.
+        // Usage may be unreported (null) on either side; never crash or
+        // fabricate zeros when only one side has data.
+        const wfUsage = wf.usage ?? null
+        const uuidUsage = uuid.usage ?? null
+        if (uuidUsage && (!wfUsage || uuidUsage.totalTokens > wfUsage.totalTokens || uuidUsage.requests > wfUsage.requests)) {
+          if (!wfUsage) {
+            wf.usage = { ...uuidUsage }
+          } else {
+            wf.usage = {
+              ...wfUsage,
+              tokensIn: Math.max(wfUsage.tokensIn, uuidUsage.tokensIn),
+              tokensOut: Math.max(wfUsage.tokensOut, uuidUsage.tokensOut),
+              tokensCached: Math.max(wfUsage.tokensCached ?? 0, uuidUsage.tokensCached ?? 0),
+              totalTokens: Math.max(wfUsage.totalTokens, uuidUsage.totalTokens),
+              requests: Math.max(wfUsage.requests, uuidUsage.requests),
+            }
           }
         }
         // Workflow session is authoritative for status, story, dates
@@ -329,6 +334,16 @@ export function buildQualityAggregation(sessions: SessionAnalyticsData[]): {
   }
 }
 
+function mergeUsage(
+  a: TokenUsageData | null | undefined,
+  b: TokenUsageData | null | undefined,
+): TokenUsageData | null {
+  // Only merge when both sides actually reported usage. A missing side makes
+  // the aggregate unknown rather than a partial/zero total.
+  if (!a || !b) return null
+  return addUsage(a, b)
+}
+
 export async function buildAnalyticsPayload() {
   // Backfill any sessions/logs not yet in the store (idempotent)
   await backfillAnalyticsStore()
@@ -348,7 +363,7 @@ export async function buildAnalyticsPayload() {
   // Aggregate by story
   const storyMap = new Map<
     string,
-    { usage: TokenUsageData; sessionCount: number; epicId: string | null }
+    { usage: TokenUsageData | null; sessionCount: number; epicId: string | null }
   >()
   for (const session of sessionAnalytics) {
     if (!session.storyId) {
@@ -357,13 +372,13 @@ export async function buildAnalyticsPayload() {
     const existing = storyMap.get(session.storyId)
     if (existing) {
       storyMap.set(session.storyId, {
-        usage: addUsage(existing.usage, session.usage),
+        usage: mergeUsage(existing.usage, session.usage),
         sessionCount: existing.sessionCount + 1,
         epicId: session.epicId,
       })
     } else {
       storyMap.set(session.storyId, {
-        usage: session.usage,
+        usage: (session.usage ?? null),
         sessionCount: 1,
         epicId: session.epicId,
       })
@@ -383,7 +398,7 @@ export async function buildAnalyticsPayload() {
   const epicMap = new Map<
     string,
     {
-      usage: TokenUsageData
+      usage: TokenUsageData | null
       sessionCount: number
       storyIds: Set<string>
     }
@@ -398,7 +413,7 @@ export async function buildAnalyticsPayload() {
         existing.storyIds.add(session.storyId)
       }
       epicMap.set(session.epicId, {
-        usage: addUsage(existing.usage, session.usage),
+        usage: mergeUsage(existing.usage, session.usage),
         sessionCount: existing.sessionCount + 1,
         storyIds: existing.storyIds,
       })
@@ -408,7 +423,7 @@ export async function buildAnalyticsPayload() {
         storyIds.add(session.storyId)
       }
       epicMap.set(session.epicId, {
-        usage: session.usage,
+        usage: (session.usage ?? null),
         sessionCount: 1,
         storyIds,
       })
@@ -429,10 +444,14 @@ export async function buildAnalyticsPayload() {
     })
 
   // Project total
-  const projectUsage = sessionAnalytics.reduce(
-    (acc, session) => addUsage(acc, session.usage),
-    zeroUsage()
-  )
+  const projectUsage = sessionAnalytics.reduce<TokenUsageData | null | undefined>(
+    (acc, session) => {
+      if (acc === undefined) return session.usage ?? null
+      if (acc === null || !session.usage) return null
+      return addUsage(acc, session.usage)
+    },
+    undefined
+  ) ?? null
 
   const costing = normalizeAnalyticsCosting(store.costing, projectUsage)
 

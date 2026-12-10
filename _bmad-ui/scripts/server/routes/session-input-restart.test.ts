@@ -4,7 +4,8 @@ import { tmpdir } from "node:os"
 import path from "node:path"
 import { Readable } from "node:stream"
 import { afterEach, describe, expect, it, vi } from "vitest"
-import type * as RuntimeModule from "../runtime/index.ts"
+import type { HarnessRuntimeConfig } from "../harness-registry.ts"
+import type { HarnessRegistryPort } from "./harnesses.ts"
 import { getProjectPaths } from "../paths.ts"
 import { setActiveProjectRoot } from "../project-context.ts"
 import { runningSessionProcesses } from "../runtime/index.ts"
@@ -16,7 +17,16 @@ const state = vi.hoisted(() => ({
     promptPath: string
     logPath: string
   },
-  startedSessions: [] as Array<{ id: string; promptPath: string; logPath: string }>,
+  acpStarts: [] as Array<{ projectRoot: string; prompt: string }>,
+  acpStartError: null as unknown,
+  analyticsUpdates: [] as Array<{
+    sessionId: string
+    status: string
+    promptPath: string
+    logPath: string
+    error: string | null
+  }>,
+  runningAcpWorkflowSessions: new Set<string>(),
 }))
 
 vi.mock("../analytics/index.ts", () => ({
@@ -47,27 +57,38 @@ vi.mock("../analytics/index.ts", () => ({
       ? { [state.analyticsSession.sessionId]: state.analyticsSession }
       : {},
   })),
-  sessionToAnalyticsUpdate: (session: { id: string; status: string }) => ({
+  sessionToAnalyticsUpdate: (session: {
+    id: string
+    status: string
+    promptPath: string
+    logPath: string
+    error: string | null
+  }) => ({
     sessionId: session.id,
     status: session.status,
+    promptPath: session.promptPath,
+    logPath: session.logPath,
+    error: session.error,
   }),
-  upsertAnalyticsSession: vi.fn(async () => {}),
+  upsertAnalyticsSession: vi.fn(async (update: {
+    sessionId: string
+    status: string
+    promptPath: string
+    logPath: string
+    error: string | null
+  }) => {
+    state.analyticsUpdates.push(update)
+  }),
 }))
 
-vi.mock("../runtime/index.ts", async (importOriginal) => {
-  const runtime = await importOriginal<typeof RuntimeModule>()
-  return {
-    ...runtime,
-    buildAgentCommand: vi.fn(() => "test"),
-    startRuntimeSession: vi.fn(async (session: { id: string; promptPath: string; logPath: string }) => {
-      state.startedSessions.push({
-        id: session.id,
-        promptPath: session.promptPath,
-        logPath: session.logPath,
-      })
-    }),
-  }
-})
+vi.mock("../acp-workflow-bridge.ts", () => ({
+  runningAcpWorkflowSessions: state.runningAcpWorkflowSessions,
+  startAcpWorkflowSession: vi.fn(async (_registry: HarnessRegistryPort, projectRoot: string, prompt: string) => {
+    state.acpStarts.push({ projectRoot, prompt })
+    if (state.acpStartError !== null) throw state.acpStartError
+    return "acp-session-follow-up"
+  }),
+}))
 
 import { handleSessionRoutes } from "./sessions.ts"
 
@@ -78,8 +99,11 @@ let originalXdgDataHome: string | undefined
 afterEach(async () => {
   setActiveProjectRoot(null)
   runningSessionProcesses.clear()
+  state.acpStartError = null
+  state.analyticsUpdates.length = 0
   state.analyticsSession = null
-  state.startedSessions.length = 0
+  state.acpStarts.length = 0
+  state.runningAcpWorkflowSessions.clear()
   if (originalXdgDataHome === undefined) {
     delete process.env.XDG_DATA_HOME
   } else {
@@ -121,6 +145,26 @@ function isWithinDirectory(directory: string, candidate: string): boolean {
     !relativePath.startsWith(`..${path.sep}`) &&
     !path.isAbsolute(relativePath)
 }
+function createEnabledHarnessRegistry(): HarnessRegistryPort {
+  const harness: HarnessRuntimeConfig = {
+    id: "test-acp-harness",
+    label: "Test ACP",
+    command: process.execPath,
+    args: [],
+    cwd: null,
+    enabled: true,
+    env: {},
+  }
+  return {
+    list: async () => [harness],
+    create: async (input) => input,
+    update: async (_id, input) => input,
+    setEnabled: async (_id, enabled) => ({ ...harness, enabled }),
+    remove: async () => true,
+    getRuntimeConfig: async () => harness,
+  }
+}
+
 
 describe("completed session follow-up restart", () => {
   it("moves legacy prompt and log paths into app data without changing originals", async () => {
@@ -170,21 +214,63 @@ describe("completed session follow-up restart", () => {
     await handleSessionRoutes(
       new URL("http://localhost/api/session/session-legacy/input"),
       postRequest({ message: "Continue from the previous session" }),
-      result.res
+      result.res,
+      createEnabledHarnessRegistry()
     )
 
     expect(result.statusCode).toBe(202)
-    expect(state.startedSessions).toHaveLength(1)
-    const restartedSession = state.startedSessions[0]
+    expect(state.acpStarts).toHaveLength(1)
+    expect(state.acpStarts[0].projectRoot).toBe(projectRoot)
+    expect(state.analyticsUpdates).toHaveLength(2)
+    const restartedSession = state.analyticsUpdates.at(-1)
     expect(await readFile(promptPath)).toEqual(originalPrompt)
     expect(await readFile(logPath)).toEqual(originalLog)
     expect(
-      isWithinDirectory(appDataDirectory, restartedSession.promptPath),
-      `Restart prompt path remained outside app data: ${restartedSession.promptPath}`
+      isWithinDirectory(appDataDirectory, restartedSession?.promptPath ?? ""),
+      `Restart prompt path remained outside app data: ${restartedSession?.promptPath}`
     ).toBe(true)
     expect(
-      isWithinDirectory(appDataDirectory, restartedSession.logPath),
-      `Restart log path remained outside app data: ${restartedSession.logPath}`
+      isWithinDirectory(appDataDirectory, restartedSession?.logPath ?? ""),
+      `Restart log path remained outside app data: ${restartedSession?.logPath}`
     ).toBe(true)
+  })
+  it("does not return or persist ACP startup exception details", async () => {
+    temporaryRoot = await mkdtemp(path.join(tmpdir(), "bmad-ui-followup-restart-error-"))
+    projectRoot = path.join(temporaryRoot, "project")
+    const userDataDirectory = path.join(temporaryRoot, "user-data")
+    await mkdir(projectRoot, { recursive: true })
+    await mkdir(userDataDirectory, { recursive: true })
+    originalXdgDataHome = process.env.XDG_DATA_HOME
+    process.env.XDG_DATA_HOME = userDataDirectory
+    setActiveProjectRoot(projectRoot)
+    state.analyticsSession = {
+      sessionId: "session-legacy",
+      status: "completed",
+      promptPath: path.join(projectRoot, "_bmad-ui", "agents", "prompts", "session-legacy.md"),
+      logPath: path.join(projectRoot, "_bmad-ui", "agents", "logs", "session-legacy.log"),
+    }
+    const sensitiveDetails = "private ACP provider exception details"
+    state.acpStartError = new Error(sensitiveDetails)
+
+    const result = response()
+    await handleSessionRoutes(
+      new URL("http://localhost/api/session/session-legacy/input"),
+      postRequest({ message: "Continue from the previous session" }),
+      result.res,
+      createEnabledHarnessRegistry()
+    )
+
+    expect(result.statusCode).toBe(500)
+    const body = result.json()
+    expect(body).toEqual({ error: expect.any(String) })
+    if (!body || typeof body !== "object" || !("error" in body) || typeof body.error !== "string") {
+      throw new Error("Expected a JSON error response")
+    }
+
+    expect(body.error).toBe("Failed to restart session.")
+    expect(body.error).not.toContain(sensitiveDetails)
+    const persistedUpdate = state.analyticsUpdates.at(-1)
+    expect(persistedUpdate).toMatchObject({ status: "failed", error: "Failed to restart session." })
+    expect(persistedUpdate?.error).not.toContain(sensitiveDetails)
   })
 })

@@ -2,6 +2,7 @@ import { existsSync } from "node:fs"
 import { mkdir, readFile, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { getProjectDataDirectory, getProjectRoot } from "../project-context.ts"
+import type { SessionAnalyticsData } from "../analytics/costing.ts"
 
 export function getRuntimeStatePath(): string {
   return path.join(getProjectDataDirectory(), "agents", "runtime-state.json")
@@ -41,6 +42,7 @@ export type RuntimeSession = {
   promptPath: string
   logPath: string
   worktreePath: string | null
+  acpSessionId: string | null
   exitCode: number | null
   error: string | null
   userMessages: Array<{
@@ -48,6 +50,7 @@ export type RuntimeSession = {
     text: string
     sentAt: string
   }>
+  gitAutomation?: SessionAnalyticsData['gitAutomation']
 }
 
 export type RuntimeState = {
@@ -131,6 +134,7 @@ export function createRuntimeSession(params: {
     worktreePath: null,
     exitCode: null,
     error: null,
+    acpSessionId: null,
     userMessages: [],
   }
 }

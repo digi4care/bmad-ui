@@ -93,7 +93,8 @@ export function AnalyticsCostBanner({ costing }: { costing: AnalyticsCosting }) 
   )
 }
 
-export function UsageBar({ usage, maxTotal }: { usage: TokenUsage; maxTotal: number }) {
+export function UsageBar({ usage, maxTotal }: { usage: TokenUsage | null; maxTotal: number }) {
+  if (!usage) return <span className="muted">Unavailable</span>
   const pct = maxTotal > 0 ? Math.max(2, (usage.totalTokens / maxTotal) * 100) : 0
   return (
     <div className="usage-bar-wrap">
@@ -102,7 +103,8 @@ export function UsageBar({ usage, maxTotal }: { usage: TokenUsage; maxTotal: num
   )
 }
 
-export function UsageCell({ usage }: { usage: TokenUsage }) {
+export function UsageCell({ usage }: { usage: TokenUsage | null }) {
+  if (!usage) return <span className="muted">Unavailable</span>
   return (
     <span className="usage-cell">
       <span className="usage-in" title="Tokens In">
@@ -231,7 +233,7 @@ export function buildRequestsOverTimeOption(sessions: SessionAnalytics[]): echar
   for (const s of sessions) {
     if (!s.startedAt) continue
     const day = s.startedAt.slice(0, 10) // YYYY-MM-DD
-    dayMap.set(day, (dayMap.get(day) ?? 0) + s.usage.requests)
+    dayMap.set(day, (dayMap.get(day) ?? 0) + (s.usage?.requests ?? 0))
   }
 
   const sorted = [...dayMap.entries()].sort(([a], [b]) => a.localeCompare(b))
@@ -275,6 +277,7 @@ export function buildTokensByModelOption(sessions: SessionAnalytics[]): echarts.
   const modelMap = new Map<string, { tokensIn: number; tokensOut: number; tokensCached: number }>()
 
   for (const s of sessions) {
+    if (!s.usage) continue
     const model = s.model || "unknown"
     const existing = modelMap.get(model) ?? { tokensIn: 0, tokensOut: 0, tokensCached: 0 }
     existing.tokensIn += s.usage.tokensIn
@@ -403,7 +406,7 @@ export function buildActivityHeatmapOption(sessions: SessionAnalytics[]): echart
     if (Number.isNaN(date.getTime())) continue
     const dow = date.getDay() // 0=Sun
     const hour = date.getHours()
-    countGrid[dow][hour] += s.usage.requests || 1
+    countGrid[dow][hour] += s.usage?.requests || 1
   }
 
   let maxCount = 0
@@ -473,9 +476,9 @@ export function buildActivityHeatmapOption(sessions: SessionAnalytics[]): echart
 }
 
 export function buildRequestsByEpicOption(epics: EpicAnalytics[]): echarts.EChartsOption {
-  const sorted = [...epics].sort((a, b) => b.usage.requests - a.usage.requests)
+  const sorted = [...epics].sort((a, b) => (b.usage?.requests ?? 0) - (a.usage?.requests ?? 0))
   const epicIds = sorted.map((e) => e.epicId)
-  const requests = sorted.map((e) => e.usage.requests)
+  const requests = sorted.map((e) => e.usage?.requests ?? 0)
 
   return {
     ...buildBaseChartOption(),

@@ -12,7 +12,26 @@ function captureConsoleErrors(page: Page): string[] {
 	return errors
 }
 
+const ACTIVE_PROJECT = {
+	id: "/workspace/session-traces",
+	name: "Session Traces",
+	path: "/workspace/session-traces",
+}
+
+async function setupGlobalProjectContext(page: Page): Promise<void> {
+	await page.route("**/api/browser-session", async (route) => {
+		await route.fulfill({ json: { csrfToken: "test-csrf-token" } })
+	})
+	await page.route("**/api/projects", async (route) => {
+		await route.fulfill({
+			json: { activeProject: ACTIVE_PROJECT, recentProjects: [ACTIVE_PROJECT] },
+		})
+	})
+}
+
 async function setupSessionPage(page: Page, sessionId: string, fixture: unknown): Promise<void> {
+	await setupGlobalProjectContext(page)
+	await mockApi(page, "**/api/analytics", analyticsFixture)
 	await mockApi(page, `**/api/session/${sessionId}`, fixture)
 	await abortRoute(page, "**/api/events/**")
 }
@@ -109,6 +128,7 @@ test.describe("Session traces — sessions list page", () => {
 		page,
 	}) => {
 		const errors = captureConsoleErrors(page)
+		await setupGlobalProjectContext(page)
 		await mockApi(page, "**/api/analytics", analyticsFixture)
 		await page.goto("/sessions")
 
@@ -122,6 +142,7 @@ test.describe("Session traces — sessions list page", () => {
 		page,
 	}) => {
 		const errors = captureConsoleErrors(page)
+		await setupGlobalProjectContext(page)
 		await mockApi(page, "**/api/analytics", analyticsFixture)
 
 		// Pre-mock the session detail so the detail page can load
@@ -139,4 +160,76 @@ test.describe("Session traces — sessions list page", () => {
 		await expect(page.locator(".app-content")).toBeVisible()
 		expect(errors).toHaveLength(0)
 	})
+})
+const GIT_CONSENT_SESSION_ID = "session-git-consent"
+const GIT_CONSENT_SUMMARY =
+	"Project: Owner Project. Branch: bmad-dev-story/7-5-test. Planned actions: checkout main, fetch, merge, push, remove worktree and branch."
+
+async function setupGitConsentSession(
+	page: Page,
+	actionCounts: { run: number; skip: number },
+): Promise<void> {
+	await setupSessionPage(page, GIT_CONSENT_SESSION_ID, {
+		...sessionWithLogsFixture,
+		session: {
+			...sessionWithLogsFixture.session,
+			id: GIT_CONSENT_SESSION_ID,
+			gitAutomation: {
+				enabled: true,
+				status: "awaiting",
+				summary: GIT_CONSENT_SUMMARY,
+				canRun: true,
+				canSkip: true,
+			},
+		},
+	})
+	await page.route(
+		`**/api/session/${GIT_CONSENT_SESSION_ID}/git-automation/run`,
+		async (route) => {
+			actionCounts.run += 1
+			await route.fulfill({ json: { status: "done", summary: "Git automation completed." } })
+		},
+	)
+	await page.route(
+		`**/api/session/${GIT_CONSENT_SESSION_ID}/git-automation/skip`,
+		async (route) => {
+			actionCounts.skip += 1
+			await route.fulfill({ json: { status: "skipped", summary: "Git automation skipped." } })
+		},
+	)
+}
+
+test("Git summary can be closed without running commands and waits for Run or Skip", async ({
+	page,
+}) => {
+	const actionCounts = { run: 0, skip: 0 }
+	await setupGitConsentSession(page, actionCounts)
+	await page.goto(`/session/${GIT_CONSENT_SESSION_ID}`)
+
+	await page.getByRole("button", { name: "Details" }).click()
+	const gitRow = page.getByRole("row").filter({ hasText: "Git automation" })
+	await expect(gitRow).toContainText("Project: Owner Project")
+	await expect(gitRow).toContainText("bmad-dev-story/7-5-test")
+	await expect(gitRow).toContainText("checkout main, fetch, merge, push, remove worktree and branch")
+	await expect(page.getByRole("button", { name: "Run Git automation" })).toBeVisible()
+	await expect(page.getByRole("button", { name: "Skip Git automation" })).toBeVisible()
+	expect(actionCounts).toEqual({ run: 0, skip: 0 })
+
+	await page.getByRole("button", { name: "Hide details" }).click()
+	expect(actionCounts).toEqual({ run: 0, skip: 0 })
+	await page.getByRole("button", { name: "Details" }).click()
+	await page.getByRole("button", { name: "Skip Git automation" }).click()
+	await expect.poll(() => actionCounts.skip).toBe(1)
+	expect(actionCounts.run).toBe(0)
+})
+
+test("Git Run dispatch happens only after the user selects Run", async ({ page }) => {
+	const actionCounts = { run: 0, skip: 0 }
+	await setupGitConsentSession(page, actionCounts)
+	await page.goto(`/session/${GIT_CONSENT_SESSION_ID}`)
+	await page.getByRole("button", { name: "Details" }).click()
+	await expect.poll(() => actionCounts.run).toBe(0)
+	await page.getByRole("button", { name: "Run Git automation" }).click()
+	await expect.poll(() => actionCounts.run).toBe(1)
+	expect(actionCounts.skip).toBe(0)
 })

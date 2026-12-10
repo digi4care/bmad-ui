@@ -3,6 +3,24 @@ import { apiUrl } from "./mode"
 
 export type AcpSessionStatus = "starting" | "active" | "stopping" | "closed" | "failed"
 
+export type AcpSessionModes = {
+  availableModes: Array<{ id: string; name: string }>
+  currentModeId: string
+}
+
+export type AcpConfigSelectOption = { name: string; value: string | number | boolean }
+export type AcpConfigSelectGroup = { name: string; options: AcpConfigSelectOption[] }
+export type AcpConfigOption = {
+  id: string
+  name: string
+  category?: string | null
+  type: string
+  currentValue: unknown
+  options?: Array<AcpConfigSelectOption | AcpConfigSelectGroup>
+}
+
+export type AcpAvailableCommand = { name: string; description?: string }
+
 export type AcpSessionState = {
   id: string
   harnessId: string
@@ -14,6 +32,9 @@ export type AcpSessionState = {
   agentSessionId: string | null
   lastError: string | null
   stderrLogPath: string
+  modes?: AcpSessionModes | null
+  configOptions?: AcpConfigOption[] | null
+  availableCommands?: AcpAvailableCommand[] | null
 }
 
 export type AcpSessionEvent = { seq: number; type: string } & Record<string, unknown>
@@ -25,6 +46,9 @@ export type AcpChatItem = {
   tone: "info" | "error" | "stopping" | null
   toolCallId: string | null
   thought?: boolean
+  status?: string | null
+  rawInput?: unknown
+  rawOutput?: unknown
 }
 
 type TextChunk = { type?: unknown; text?: unknown }
@@ -100,14 +124,23 @@ export function buildAcpChatItems(events: AcpSessionEvent[]): AcpChatItem[] {
       }
       case "tool_call": {
         closeAssistant()
-        const name = typeof event.name === "string" ? event.name : "tool"
+        const name =
+          typeof event.title === "string"
+            ? event.title
+            : typeof event.name === "string"
+              ? event.name
+              : "tool"
         const toolCallId = typeof event.toolCallId === "string" ? event.toolCallId : null
+        const status = typeof event.status === "string" ? event.status : null
         items.push({
           id: `tool-${seq}`,
           kind: "tool",
           text: name,
           tone: null,
           toolCallId,
+          status,
+          rawInput: event.rawInput,
+          rawOutput: event.rawOutput,
         })
         break
       }
@@ -117,11 +150,15 @@ export function buildAcpChatItems(events: AcpSessionEvent[]): AcpChatItem[] {
           ? items.find((item) => item.toolCallId === toolCallId)
           : undefined
         if (existing) {
-          const status = typeof event.status === "string" ? ` — ${event.status}` : ""
-          existing.text = `${existing.text.replace(
-            / — (?:pending|in_progress|completed|failed)$/,
-            ""
-          )}${status}`
+          const status = typeof event.status === "string" ? event.status : (existing.status ?? null)
+          const title = typeof event.title === "string" ? event.title : null
+          if (title) existing.text = title
+          else if (typeof event.name === "string" && !existing.text) existing.text = event.name
+          existing.status = status
+          if (event.rawInput !== undefined) existing.rawInput = event.rawInput
+          if (event.rawOutput !== undefined) existing.rawOutput = event.rawOutput
+          const suffix = status ? ` — ${status}` : ""
+          existing.text = `${existing.text.replace(/ — (?:pending|in_progress|completed|failed)$/, "")}${suffix}`
         }
         break
       }

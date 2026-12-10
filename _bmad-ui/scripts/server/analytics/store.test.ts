@@ -72,11 +72,23 @@ describe("analytics persistence migration", () => {
           model: "legacy-model",
           tokens: { input: 1, output: 1, total: 2 },
         },
+        "legacy-unavailable": {
+          session_id: "legacy-unavailable",
+          agent: "old-agent",
+          status: "completed",
+          start_date: "2024-01-03T00:00:00.000Z",
+        },
       },
     })
     await writeFile(legacyPath, legacyRaw)
 
-    expect((await readAnalyticsStore()).costing?.copilotBilling.source).toBe("legacy")
+    const legacyStore = await readAnalyticsStore()
+    expect(legacyStore.costing?.copilotBilling.source).toBe("legacy")
+    expect(legacyStore.sessions["legacy-unavailable"]).toMatchObject({
+      sessionId: "legacy-unavailable",
+      model: "Unavailable",
+      usage: null,
+    })
 
     await persistAnalyticsStore({
       costing: costing("current"),
@@ -107,7 +119,12 @@ describe("analytics persistence migration", () => {
     })
 
     const merged = await readAnalyticsStore()
-    expect(Object.keys(merged.sessions).sort()).toEqual(["current", "legacy", "shared"])
+    expect(Object.keys(merged.sessions).sort()).toEqual([
+      "current",
+      "legacy",
+      "legacy-unavailable",
+      "shared",
+    ])
     expect(merged.sessions.shared?.model).toBe("new-model")
     expect(merged.costing?.copilotBilling.source).toBe("current")
     expect(await readFile(legacyPath, "utf8")).toBe(legacyRaw)
