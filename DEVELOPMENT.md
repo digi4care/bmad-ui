@@ -47,6 +47,12 @@ The container includes Node.js 24 and build tools so native dependencies can com
 
 - `pnpm run check:tests` runs Vitest (`--passWithNoTests`) and the Node session-lifecycle test.
 - End-to-end tests run with Playwright in the Node.js Testcontainers container; Docker is required. With no arguments, `pnpm run check:e2e` runs default mode (excluding `@global-app`) followed by global mode (including `@global-app`). Supplying filtered arguments runs only one default-mode invocation. For example, `pnpm run check:e2e -- --grep 'Workflow actions — Plan all stories'` runs a focused group without the global-app suite.
+### Oracle checks
+
+Run `pnpm run check:oracles` from `_bmad-ui` to check both the story-selection Oracle and the ACP permission lifecycle Oracle. The story-selection Oracle compares the selector with an independent model. The permission Oracle generates one-request histories with disconnect/reconnect interruptions and one terminal selection, cancellation, timeout, or session shutdown. Its constructed scenarios also cover reconnect-then-select, an invalid option followed by a valid one, and duplicate resolution attempts.
+The command uses seed 1776 and samples up to 50 mutants per source file. All 22 current selector mutants fit within that sample, but ACP sources are sampled rather than exhaustively scanned, so this does not establish complete coverage.
+
+The permission Oracle compares the independent lifecycle model with public observations: HTTP responses, SSE and replayed events, and the outcome captured by a fake ACP agent. It checks that selected options were offered, and that cancellation and other terminal actions settle the request as expected. These checks do not prove integration with a live ACP agent or a browser, and do not replace end-to-end testing.
 
 ## Quality Checks
 

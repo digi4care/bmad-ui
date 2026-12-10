@@ -22,7 +22,8 @@ export type FakeAgentCapture = {
 
 export function fakeAcpAgentScript(
   capturePath: string,
-  mode: "stream" | "cancel" | "prompt-error" | "permission" | "session-options" | "session-options-no-mode-update" | "session-options-config-rejected" | "connection-close"
+  mode: "stream" | "cancel" | "prompt-error" | "permission" | "session-options" | "session-options-no-mode-update" | "session-options-config-rejected" | "connection-close",
+  permissionOptionIds?: readonly string[]
 ) {
   const sdkUrl = import.meta.resolve("@agentclientprotocol/sdk")
   return `
@@ -33,6 +34,7 @@ import { Readable, Writable } from "node:stream"
 
 const capturePath = ${JSON.stringify(capturePath)}
 const mode = ${JSON.stringify(mode)}
+const permissionOptionIds = ${JSON.stringify(permissionOptionIds ?? null)}
 let sessionCwd = ""
 let pendingPrompt = null
 let orphanChild = null
@@ -168,10 +170,16 @@ app.onRequest(acp.methods.agent.session.prompt, async ({ params, client }) => {
       status: "pending",
       rawInput: { path: "secrets.txt" },
     }
-    const options = [
-      { optionId: "allow-once", name: "Allow once", kind: "allow_once" },
-      { optionId: "reject-once", name: "Reject once", kind: "reject_once" },
-    ]
+    const options = permissionOptionIds === null
+      ? [
+          { optionId: "allow-once", name: "Allow once", kind: "allow_once" },
+          { optionId: "reject-once", name: "Reject once", kind: "reject_once" },
+        ]
+      : permissionOptionIds.map((optionId, index) => ({
+          optionId,
+          name: \`Permission option \${index + 1}\`,
+          kind: ["allow_once", "reject_once", "allow_always", "reject_always"][index],
+        }))
     await save({
       permissionPending: true,
       permissionRequest: { sessionId: params.sessionId, toolCall, options },

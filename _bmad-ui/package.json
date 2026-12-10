@@ -19,7 +19,7 @@
     "check:lint": "biome check src/",
     "check:types": "tsc --noEmit",
     "check:tests": "vitest run --passWithNoTests && node --test scripts/server/runtime/sessions.lifecycle.node-test.mjs",
-    "check:oracles": "oracle-gaps --package . --source src/lib/story-selection.ts --config vitest.oracle.config.ts --seed 1776",
+    "check:oracles": "oracle-gaps --package . --source src/lib/story-selection.ts,scripts/server/acp-session-manager.ts,scripts/server/routes/acp-sessions.ts --config vitest.oracle.config.ts --seed 1776 --sample 50",
     "check:e2e": "node scripts/check-e2e.mjs"
   },
   "dependencies": {
