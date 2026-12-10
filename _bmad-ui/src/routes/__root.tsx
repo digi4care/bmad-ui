@@ -676,7 +676,9 @@ function RootLayout() {
 
           {/* Setup */}
           <Link
-            className={`sidebar-link sidebar-link-section ${isSetupActive ? "is-section-active" : ""}`}
+            className={`sidebar-link sidebar-link-section ${
+              isSetupActive ? "is-section-active" : ""
+            }`}
             to="/setup"
           >
             Setup
@@ -684,7 +686,9 @@ function RootLayout() {
 
           {/* Board */}
           <Link
-            className={`sidebar-link sidebar-link-section ${isBoardActive ? "is-section-active" : ""}`}
+            className={`sidebar-link sidebar-link-section ${
+              isBoardActive ? "is-section-active" : ""
+            }`}
             to="/board"
           >
             Board
@@ -692,7 +696,9 @@ function RootLayout() {
 
           {/* Documentation */}
           <Link
-            className={`sidebar-link sidebar-link-section ${isDocsActive ? "is-section-active" : ""}`}
+            className={`sidebar-link sidebar-link-section ${
+              isDocsActive ? "is-section-active" : ""
+            }`}
             to="/docs"
           >
             Documentation
@@ -700,7 +706,9 @@ function RootLayout() {
 
           {/* Agents */}
           <Link
-            className={`sidebar-link sidebar-link-section ${isAgentsActive ? "is-section-active" : ""}`}
+            className={`sidebar-link sidebar-link-section ${
+              isAgentsActive ? "is-section-active" : ""
+            }`}
             to="/agents"
           >
             Agents

@@ -9,12 +9,12 @@ export type FakeAgentCapture = {
 
 export function fakeAcpAgentScript(
   capturePath: string,
-  mode: "stream" | "cancel" | "prompt-error" | "permission"
+  mode: "stream" | "cancel" | "prompt-error" | "permission" | "connection-close"
 ) {
   const sdkUrl = import.meta.resolve("@agentclientprotocol/sdk")
   return `
 import * as acp from ${JSON.stringify(sdkUrl)}
-import { readFile, writeFile } from "node:fs/promises"
+import { access, readFile, writeFile } from "node:fs/promises"
 import { spawn } from "node:child_process"
 import { Readable, Writable } from "node:stream"
 
@@ -129,6 +129,25 @@ process.on("SIGTERM", () => {
   stopping = true
   if (!orphanChild || orphanChild.exitCode !== null) process.exit(0)
 })
+if (mode === "connection-close") {
+  const closeSignalPath = \`\${capturePath}.close\`
+  setInterval(() => {}, 1_000)
+  void (async () => {
+    while (true) {
+      try {
+        await access(closeSignalPath)
+        break
+      } catch {
+        const { promise, resolve } = Promise.withResolvers()
+        setTimeout(resolve, 10)
+        await promise
+      }
+    }
+    await save({ protocolClosed: true })
+    process.stdout.end()
+  })()
+}
+
 app.connect(acp.ndJsonStream(Writable.toWeb(process.stdout), Readable.toWeb(process.stdin)))
 `
 }

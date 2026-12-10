@@ -342,6 +342,7 @@ test("Harness request failures retry into the no-enabled-harness state @global-a
   await expect(dialog.getByLabel("Skill")).toBeEnabled()
   await expect(dialog.getByRole("button", { name: "Run" })).toBeEnabled()
 })
+
 test("Start failures retain the selected harness and show an inline actionable error @global-app", async ({ page }) => {
   await installEventSourceMock(page)
   let starts = 0
