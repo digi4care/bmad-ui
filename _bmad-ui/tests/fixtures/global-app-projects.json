@@ -1,0 +1,29 @@
+{
+  "initial": {
+    "activeProject": null,
+    "recentProjects": [
+      {
+        "id": "project-1",
+        "path": "/workspace/project-one",
+        "name": "Project One",
+        "lastOpenedAt": "2026-12-09T12:00:00.000Z"
+      }
+    ]
+  },
+  "afterActivation": {
+    "activeProject": {
+      "id": "project-1",
+      "path": "/workspace/project-one",
+      "name": "Project One",
+      "lastOpenedAt": "2026-12-09T12:00:00.000Z"
+    },
+    "recentProjects": [
+      {
+        "id": "project-1",
+        "path": "/workspace/project-one",
+        "name": "Project One",
+        "lastOpenedAt": "2026-12-09T12:00:00.000Z"
+      }
+    ]
+  }
+}
