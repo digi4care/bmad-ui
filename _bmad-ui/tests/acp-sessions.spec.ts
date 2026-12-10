@@ -36,6 +36,7 @@ type ApiOptions = {
   onPrompt?: (route: Route) => Promise<void>
   onCancel?: (route: Route) => Promise<void>
   onWorkflow?: (route: Route) => Promise<void>
+  onPermission?: (route: Route) => Promise<void>
 }
 
 const OWNER_PROJECT: ProjectRecord = {
@@ -180,6 +181,11 @@ async function mockGlobalApis(page: Page, options: ApiOptions = {}): Promise<voi
       await route.fulfill({ status: 202, json: { accepted: true } })
       return
     }
+    if (pathname.includes("/permission")) {
+      if (options.onPermission) return options.onPermission(route)
+      await route.fulfill({ status: 202, json: { accepted: true } })
+      return
+    }
     await route.fulfill({ status: 404, json: { error: "Unknown ACP endpoint" } })
   })
   await page.route("**/api/acp/sessions", async (route) => {
@@ -288,6 +294,30 @@ test("New Chat loads only enabled ACP harnesses and starts in the selected proje
   await expect(sessionLink).toHaveAttribute("title", SELECTED_PROJECT.path)
   await expect(page.locator(".sidebar-nav").getByText("ACP session")).toHaveCount(0)
   expect(startBody).toEqual({ harnessId: HARNESS_B.id })
+})
+
+test("New Chat starts an ACP session in local mode without a selected project", async ({ page }) => {
+  await installEventSourceMock(page)
+  let startBody: unknown
+  await mockGlobalApis(page, {
+    snapshot: SESSION_SNAPSHOT,
+    onStart: async (route) => {
+      startBody = route.request().postDataJSON()
+      await route.fulfill({ status: 201, json: { sessionId: SESSION_ID } })
+    },
+  })
+  await page.goto("/")
+  const dialog = await openNewChat(page)
+  await expect(dialog.locator(".new-chat-acp-project")).toHaveText("Current workspace")
+  await expect(dialog.getByLabel("Harness")).toHaveValue(HARNESS_A.id)
+
+  const startButton = dialog.getByRole("button", { name: "Start session" })
+  await expect(startButton).toBeEnabled()
+  await startButton.click()
+
+  await expect(page).toHaveURL(new RegExp(`/session/${SESSION_ID}$`))
+  await expect(page.getByText(HARNESS_A.label, { exact: true })).toBeVisible()
+  expect(startBody).toEqual({ harnessId: HARNESS_A.id })
 })
 
 test("Harness request failures retry into the no-enabled-harness state @global-app", async ({ page }) => {
@@ -585,3 +615,130 @@ test("Acknowledged cancellation ends the active prompt and fatal failure disable
   await expect(page.getByRole("button", { name: "Cancel prompt" })).toHaveCount(0)
 })
 
+test("ACP tool calls expand with status and permission requests post the selected option", async ({ page }) => {
+  const rejectOptionId = "reject-option-exact-42"
+  let permissionRequest: { method: string; url: string; payload: unknown } | undefined
+  await installEventSourceMock(page)
+  await mockGlobalApis(page, {
+    snapshot: SESSION_SNAPSHOT,
+    onPermission: async (route) => {
+      const request = route.request()
+      permissionRequest = {
+        method: request.method(),
+        url: request.url(),
+        payload: request.postDataJSON(),
+      }
+      await route.fulfill({ status: 202, json: { accepted: true } })
+    },
+  })
+  await page.goto(`/session/${SESSION_ID}`)
+  await emitEvents(page, [
+    { seq: 0, type: "session_status", status: "active" },
+    { seq: 1, type: "prompt_completed" },
+    {
+      seq: 2,
+      type: "tool_call",
+      toolCallId: "read-source-1",
+      name: "read_source_file",
+      title: "Read source file",
+      status: "pending",
+      rawInput: { path: "src/permission-check.ts" },
+    },
+    {
+      seq: 3,
+      type: "tool_call_update",
+      toolCallId: "read-source-1",
+      name: "read_source_file",
+      title: "Read source file",
+      status: "completed",
+      rawInput: { path: "src/permission-check.ts" },
+      rawOutput: { content: "TOOL_OUTPUT_READ_MARKER" },
+    },
+    {
+      seq: 4,
+      type: "tool_call",
+      toolCallId: "delete-release-1",
+      name: "delete_release",
+      title: "Delete release",
+      status: "pending",
+      rawInput: { release: "release-9" },
+    },
+  ])
+
+  const permissionActions = page.getByRole("button", {
+    name: /^(Allow once|Allow always|Reject once|Reject always)$/,
+  })
+  const denyCancelAction = page.getByRole("button", { name: /deny|cancel/i })
+  await expect(permissionActions).toHaveCount(0)
+  await expect(denyCancelAction).toHaveCount(0)
+
+  const completedTool = page.getByRole("button", { name: /Read source file/ })
+  await expect(completedTool).toContainText(/completed/i)
+  await completedTool.click()
+  await expect(page.getByText("src/permission-check.ts")).toBeVisible()
+  await expect(page.getByText("TOOL_OUTPUT_READ_MARKER")).toBeVisible()
+
+  const pendingTool = page.getByRole("button", { name: /Delete release/ })
+  await expect(pendingTool).toContainText(/pending/i)
+
+  await emitEvents(page, [
+    {
+      seq: 5,
+      type: "permission_request",
+      requestId: "permission-request-42",
+      title: "Delete release",
+      toolCall: {
+        toolCallId: "delete-release-1",
+        title: "Delete release",
+        kind: "delete",
+        status: "pending",
+        rawInput: { release: "release-9" },
+      },
+      options: [
+        { optionId: "allow-option-exact-17", name: "Allow once", kind: "allow_once" },
+        { optionId: "allow-option-exact-18", name: "Allow always", kind: "allow_always" },
+        { optionId: rejectOptionId, name: "Reject once", kind: "reject_once" },
+        { optionId: "reject-option-exact-19", name: "Reject always", kind: "reject_always" },
+      ],
+    },
+  ])
+  await expect(permissionActions).toHaveCount(4)
+  await expect(page.getByRole("button", { name: "Allow once" })).toBeVisible()
+  await expect(page.getByRole("button", { name: "Allow always" })).toBeVisible()
+  await expect(page.getByRole("button", { name: "Reject always" })).toBeVisible()
+  await expect(denyCancelAction).toBeVisible()
+  const rejectOnce = page.getByRole("button", { name: "Reject once" })
+  await expect(rejectOnce).toBeVisible()
+  await rejectOnce.click()
+  await expect.poll(() => permissionRequest).toBeDefined()
+  expect(permissionRequest?.url).toContain(`/permissions/permission-request-42`)
+  expect(permissionRequest?.payload).toEqual({ optionId: rejectOptionId })
+
+  await emitEvents(page, [
+    {
+      seq: 6,
+      type: "permission_resolved",
+      requestId: "permission-request-42",
+      outcome: { outcome: "selected", optionId: rejectOptionId },
+    },
+    {
+      seq: 7,
+      type: "tool_call_update",
+      toolCallId: "delete-release-1",
+      name: "delete_release",
+      title: "Delete release",
+      status: "failed",
+      rawInput: { release: "release-9" },
+      rawOutput: { error: "Permission denied by user" },
+    },
+    { seq: 8, type: "session_error", message: "AGENT_ERROR_MARKER" },
+  ])
+  await expect(permissionActions).toHaveCount(0)
+  await expect(denyCancelAction).toHaveCount(0)
+  const failedTool = page.getByRole("button", { name: /Delete release/ })
+  await expect(failedTool).toContainText(/failed/i)
+  await failedTool.click()
+  await expect(page.getByText("release-9")).toBeVisible()
+  await expect(page.getByText("Permission denied by user")).toBeVisible()
+  await expect(page.getByRole("alert")).toContainText("AGENT_ERROR_MARKER")
+})

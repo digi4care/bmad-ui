@@ -43,6 +43,20 @@ export class AcpSessionBusyError extends Error {
   }
 }
 
+export class AcpPermissionRequestNotFoundError extends Error {
+  constructor() {
+    super("ACP permission request not found")
+    this.name = "AcpPermissionRequestNotFoundError"
+  }
+}
+
+export class AcpPermissionOptionError extends Error {
+  constructor() {
+    super("Invalid permission option")
+    this.name = "AcpPermissionOptionError"
+  }
+}
+
 export type AcpSessionStatus = "starting" | "active" | "stopping" | "closed" | "failed"
 
 export type AcpSessionState = {
@@ -71,12 +85,23 @@ type SessionRuntime = {
   promptInFlight: boolean
   promptSettled: Promise<void> | null
   cancelRequested: boolean
+  pendingPermissions: Map<string, PendingPermission>
   statePath: string
   eventsPath: string
   persistenceQueue: Promise<void>
   persistedEventCount: number
   persistenceError: string | null
 }
+type PendingPermission = {
+  requestId: string
+  resolve: (response: { outcome: { outcome: "selected"; optionId: string } | { outcome: "cancelled" } }) => void
+  timer: NodeJS.Timeout
+  signal: AbortSignal
+  abortHandler: () => void
+  settled: boolean
+  options: Array<{ optionId: string; [key: string]: unknown }>
+}
+
 type RestoredSession = {
   state: AcpSessionState
   events: SessionEvent[]
@@ -168,7 +193,12 @@ function deferred<T>(): {
 }
 
 export class AcpSessionManager {
+  private readonly permissionTimeoutMs: number
   private readonly sessions = new Map<string, SessionRuntime>()
+
+  constructor(options?: { permissionTimeoutMs?: number }) {
+    this.permissionTimeoutMs = options?.permissionTimeoutMs ?? 120_000
+  }
   private readonly archivedSessions = new Map<string, RestoredSession>()
   private readonly projectRestorations = new Map<string, Promise<void>>()
 
@@ -257,6 +287,7 @@ export class AcpSessionManager {
       promptInFlight: false,
       promptSettled: null,
       cancelRequested: false,
+      pendingPermissions: new Map(),
       statePath: path.join(sessionDirectory, "session.json"),
       eventsPath: path.join(sessionDirectory, "events.jsonl"),
       persistenceQueue: Promise.resolve(),
@@ -293,6 +324,9 @@ export class AcpSessionManager {
       const app = acp.client({ name: "bmad-ui-acp-session" })
       app.onNotification(acp.methods.client.session.update, ({ params }) => {
         this.handleSessionUpdate(session, params)
+      })
+      app.onRequest(acp.methods.client.session.requestPermission, ({ params, signal }) => {
+        return this.handlePermissionRequest(session, params, signal)
       })
       const connection = app.connect(stream)
       session.connection = connection
@@ -413,6 +447,7 @@ export class AcpSessionManager {
       })
     }
     for (const session of this.sessions.values()) {
+      this.cancelPendingPermissions(session)
       if (session.promptInFlight && session.connection && session.state.agentSessionId) {
         session.cancelRequested = true
         void session.connection.agent
@@ -591,6 +626,111 @@ export class AcpSessionManager {
     }
   }
 
+  private handlePermissionRequest(
+    session: SessionRuntime,
+    params: { sessionId?: string; toolCall?: unknown; options?: Array<{ optionId: string; [key: string]: unknown }> },
+    signal: AbortSignal
+  ): Promise<{ outcome: { outcome: "selected"; optionId: string } | { outcome: "cancelled" } }> {
+    const toolCall = (params.toolCall ?? {}) as { title?: unknown }
+    const options = Array.isArray(params.options) ? params.options : []
+    const requestId = randomUUID()
+    this.appendEvent(session, {
+      type: "permission_request",
+      requestId,
+      title: typeof toolCall.title === "string" ? toolCall.title : undefined,
+      toolCall: params.toolCall,
+      options,
+    })
+
+    const pending: PendingPermission = {
+      requestId,
+      resolve: () => undefined,
+      timer: setTimeout(() => undefined, 0),
+      signal,
+      abortHandler: () => undefined,
+      settled: false,
+      options,
+    }
+
+    const responsePromise = new Promise<{ outcome: { outcome: "selected"; optionId: string } | { outcome: "cancelled" } }>(
+      (resolve) => {
+        pending.resolve = resolve
+      }
+    )
+
+    const timer = setTimeout(() => {
+      if (pending.settled) return
+      pending.settled = true
+      session.pendingPermissions.delete(requestId)
+      clearTimeout(pending.timer)
+      signal.removeEventListener("abort", pending.abortHandler)
+      const response = { outcome: { outcome: "cancelled" as const } }
+      this.appendEvent(session, { type: "permission_resolved", requestId, outcome: response.outcome })
+      pending.resolve(response)
+    }, this.permissionTimeoutMs)
+    pending.timer = timer
+
+    const abortHandler = () => {
+      if (pending.settled) return
+      pending.settled = true
+      session.pendingPermissions.delete(requestId)
+      clearTimeout(pending.timer)
+      signal.removeEventListener("abort", pending.abortHandler)
+      const response = { outcome: { outcome: "cancelled" as const } }
+      this.appendEvent(session, { type: "permission_resolved", requestId, outcome: response.outcome })
+      pending.resolve(response)
+    }
+    pending.abortHandler = abortHandler
+    signal.addEventListener("abort", abortHandler, { once: true })
+
+    session.pendingPermissions.set(requestId, pending)
+    return responsePromise
+  }
+
+  resolvePermission(
+    id: string,
+    requestId: string,
+    decision: { optionId?: string; outcome?: "cancelled" }
+  ): void {
+    const session = this.sessions.get(id)
+    if (!session) {
+      if (this.archivedSessions.has(id)) throw new AcpSessionInactiveError()
+      throw new AcpSessionNotFoundError()
+    }
+    if (session.state.status !== "active") throw new AcpSessionInactiveError()
+    const pending = session.pendingPermissions.get(requestId)
+    if (!pending) throw new AcpPermissionRequestNotFoundError()
+    if (pending.settled) return
+    if (decision.optionId !== undefined) {
+      if (!pending.options.some((option) => option.optionId === decision.optionId)) {
+        throw new AcpPermissionOptionError()
+      }
+    }
+    pending.settled = true
+    session.pendingPermissions.delete(requestId)
+    clearTimeout(pending.timer)
+    pending.signal.removeEventListener("abort", pending.abortHandler)
+    const response =
+      decision.optionId !== undefined
+        ? { outcome: { outcome: "selected" as const, optionId: decision.optionId } }
+        : { outcome: { outcome: "cancelled" as const } }
+    this.appendEvent(session, { type: "permission_resolved", requestId, outcome: response.outcome })
+    pending.resolve(response)
+  }
+
+  private cancelPendingPermissions(session: SessionRuntime): void {
+    for (const pending of [...session.pendingPermissions.values()]) {
+      if (pending.settled) continue
+      pending.settled = true
+      session.pendingPermissions.delete(pending.requestId)
+      clearTimeout(pending.timer)
+      pending.signal.removeEventListener("abort", pending.abortHandler)
+      const response = { outcome: { outcome: "cancelled" as const } }
+      this.appendEvent(session, { type: "permission_resolved", requestId: pending.requestId, outcome: response.outcome })
+      pending.resolve(response)
+    }
+  }
+
   private handleSessionUpdate(session: SessionRuntime, params: SessionNotification): void {
     const update = params.update as { sessionUpdate: string } & Record<string, unknown>
     const { sessionUpdate, ...rest } = update
@@ -624,6 +764,7 @@ export class AcpSessionManager {
       this.appendEvent(session, { type: "session_closed", code, signal })
       this.appendEvent(session, { type: "session_error", message: session.state.lastError })
     }
+    this.cancelPendingPermissions(session)
     this.endSubscribers(session)
   }
 
@@ -633,6 +774,7 @@ export class AcpSessionManager {
     session.state.endedAt = new Date().toISOString()
     session.state.lastError = "ACP connection closed unexpectedly"
     this.appendEvent(session, { type: "session_error", message: session.state.lastError })
+    this.cancelPendingPermissions(session)
     this.endSubscribers(session)
     if (session.child.exitCode === null && session.child.signalCode === null) {
       await stopRuntimeProcessTrees(

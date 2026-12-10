@@ -764,6 +764,33 @@ function LegacySessionDetailPage() {
   )
 }
 
+function AcpToolCallView(props: { item: AcpChatItem }) {
+  const { item } = props
+  const [expanded, setExpanded] = useState(false)
+  const status = item.status ?? null
+  const buttonLabel = status ? `${item.text} — ${status}` : item.text
+  const details = {
+    rawInput: item.rawInput,
+    rawOutput: item.rawOutput,
+  }
+  return (
+    <div className="acp-tool-row">
+      <span aria-hidden="true" className="acp-tool-icon">
+        ⚙
+      </span>
+      <button
+        type="button"
+        className="acp-tool-toggle"
+        aria-expanded={expanded}
+        onClick={() => setExpanded((value) => !value)}
+      >
+        {buttonLabel}
+      </button>
+      {expanded ? <pre className="acp-tool-details">{JSON.stringify(details, null, 2)}</pre> : null}
+    </div>
+  )
+}
+
 function AcpChatItemView(props: { item: AcpChatItem }) {
   const { item } = props
   if (item.kind === "user") {
@@ -777,14 +804,7 @@ function AcpChatItemView(props: { item: AcpChatItem }) {
     )
   }
   if (item.kind === "tool") {
-    return (
-      <div className="acp-tool-row">
-        <span aria-hidden="true" className="acp-tool-icon">
-          ⚙
-        </span>
-        {item.text}
-      </div>
-    )
+    return <AcpToolCallView item={item} />
   }
   return (
     <p
@@ -812,6 +832,50 @@ function AcpChatView(props: { initial: AcpSessionState }) {
 
   const items = buildAcpChatItems(events)
   const promptInFlight = isAcpPromptInFlight(events)
+
+  const resolvedPermissionIds = new Set(
+    events
+      .filter((event) => event.type === "permission_resolved")
+      .map((event) => (typeof event.requestId === "string" ? event.requestId : null))
+      .filter((value): value is string => value !== null)
+  )
+  const pendingPermissionEvent = [...events]
+    .reverse()
+    .find(
+      (event) =>
+        event.type === "permission_request" &&
+        typeof event.requestId === "string" &&
+        !resolvedPermissionIds.has(event.requestId)
+    )
+  const pendingPermissionOptions = Array.isArray(pendingPermissionEvent?.options)
+    ? (pendingPermissionEvent.options as Array<{ optionId: string; name: string }>)
+    : []
+
+  const handlePermissionDecision = useCallback(
+    async (body: Record<string, unknown>) => {
+      if (!pendingPermissionEvent || typeof pendingPermissionEvent.requestId !== "string") return
+      try {
+        const response = await apiFetch(
+          `/api/acp/sessions/${encodeURIComponent(session.id)}/permissions/${encodeURIComponent(
+            pendingPermissionEvent.requestId
+          )}`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(body),
+          }
+        )
+        if (!response.ok) {
+          throw new Error(await readAcpError(response))
+        }
+      } catch (permissionError) {
+        setSendError(
+          permissionError instanceof Error ? permissionError.message : String(permissionError)
+        )
+      }
+    },
+    [pendingPermissionEvent, session.id]
+  )
   const terminal = session.status === "closed" || session.status === "failed"
 
   const projectsQuery = useProjectsQuery()
@@ -984,6 +1048,27 @@ function AcpChatView(props: { initial: AcpSessionState }) {
         {items.map((item) => (
           <AcpChatItemView item={item} key={item.id} />
         ))}
+        {pendingPermissionEvent ? (
+          <div className="acp-permission-actions">
+            {pendingPermissionOptions.map((option) => (
+              <button
+                key={option.optionId}
+                type="button"
+                className="chat-send-btn"
+                onClick={() => void handlePermissionDecision({ optionId: option.optionId })}
+              >
+                {option.name}
+              </button>
+            ))}
+            <button
+              type="button"
+              className="chat-send-btn acp-cancel-btn"
+              onClick={() => void handlePermissionDecision({ outcome: "cancelled" })}
+            >
+              Deny / Cancel
+            </button>
+          </div>
+        ) : null}
         {promptInFlight ? (
           <div className="chat-typing-indicator" aria-label="Assistant is responding" role="status">
             <span />

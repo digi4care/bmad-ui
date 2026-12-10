@@ -7,7 +7,10 @@ export type FakeAgentCapture = {
   orphanPid?: number
 }
 
-export function fakeAcpAgentScript(capturePath: string, mode: "stream" | "cancel" | "prompt-error" | "connection-close") {
+export function fakeAcpAgentScript(
+  capturePath: string,
+  mode: "stream" | "cancel" | "prompt-error" | "permission" | "connection-close"
+) {
   const sdkUrl = import.meta.resolve("@agentclientprotocol/sdk")
   return `
 import * as acp from ${JSON.stringify(sdkUrl)}
@@ -58,6 +61,38 @@ app.onRequest(acp.methods.agent.session.prompt, async ({ params, client }) => {
       },
     })
     throw new Error("FAKE_PROMPT_REJECTION")
+  }
+  if (mode === "permission") {
+    const toolCall = {
+      toolCallId: "permission-tool-call",
+      title: "Read a protected file",
+      kind: "read",
+      status: "pending",
+      rawInput: { path: "secrets.txt" },
+    }
+    const options = [
+      { optionId: "allow-once", name: "Allow once", kind: "allow_once" },
+      { optionId: "reject-once", name: "Reject once", kind: "reject_once" },
+    ]
+    await save({
+      permissionPending: true,
+      permissionRequest: { sessionId: params.sessionId, toolCall, options },
+    })
+    const permissionResponse = await client.request(acp.methods.client.session.requestPermission, {
+      sessionId: params.sessionId,
+      toolCall,
+      options,
+    })
+    await save({ permissionPending: false, permissionResponse })
+    await client.notify(acp.methods.client.session.update, {
+      sessionId: params.sessionId,
+      update: {
+        sessionUpdate: "tool_call_update",
+        toolCallId: toolCall.toolCallId,
+        status: permissionResponse.outcome.outcome === "selected" ? "completed" : "failed",
+      },
+    })
+    return { stopReason: "end_turn" }
   }
   if (mode === "cancel") {
     const { promise, resolve } = Promise.withResolvers()
