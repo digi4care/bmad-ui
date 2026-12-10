@@ -34,12 +34,14 @@ export async function handleAcpSessionRoutes(
   req: IncomingMessage,
   res: ServerResponse,
   registry: HarnessRegistryPort | undefined,
-  sessions: AcpSessionManager = acpSessionManager
+  sessions: AcpSessionManager = acpSessionManager,
+  localWorkspaceRoot?: string
 ): Promise<boolean> {
   const pathname = requestUrl.pathname
   if (pathname !== SESSIONS_PATH && !pathname.startsWith(`${SESSIONS_PATH}/`)) {
     return false
   }
+  const projectRoot = getActiveProjectRoot() ?? localWorkspaceRoot ?? null
 
   if (!registry) {
     sendJson(res, 503, { error: "Harness settings are unavailable" })
@@ -47,7 +49,6 @@ export async function handleAcpSessionRoutes(
   }
 
   if (pathname === SESSIONS_PATH && req.method === "GET") {
-    const projectRoot = getActiveProjectRoot()
     if (projectRoot) await sessions.restoreProjectSessions(projectRoot)
     sendJson(res, 200, {
       sessions: sessions
@@ -68,7 +69,6 @@ export async function handleAcpSessionRoutes(
       sendJson(res, 400, { error: "Invalid harness selection" })
       return true
     }
-    const projectRoot = getActiveProjectRoot()
     if (!projectRoot) {
       sendJson(res, 409, { error: "Open a project before starting an ACP session" })
       return true
@@ -87,8 +87,8 @@ export async function handleAcpSessionRoutes(
     try {
       const state = await sessions.start(harness, projectRoot)
       sendJson(res, 201, { sessionId: state.id, session: state })
-    } catch (error) {
-      sendJson(res, 502, { error: error instanceof Error ? error.message : String(error) })
+    } catch {
+      sendJson(res, 502, { error: "ACP agent could not start safely" })
     }
     return true
   }
@@ -96,7 +96,6 @@ export async function handleAcpSessionRoutes(
   const eventsMatch = SESSION_EVENTS_REGEX.exec(pathname)
   if (eventsMatch && req.method === "GET") {
     const id = decodeURIComponent(eventsMatch[1])
-    const projectRoot = getActiveProjectRoot()
     if (projectRoot) await sessions.restoreProjectSessions(projectRoot)
     const state = sessions.get(id)
     const buffered = sessions.bufferedEvents(id)
@@ -133,7 +132,6 @@ export async function handleAcpSessionRoutes(
       sendJson(res, 400, { error: "Message is required" })
       return true
     }
-    const projectRoot = getActiveProjectRoot()
     if (projectRoot) await sessions.restoreProjectSessions(projectRoot)
     const state = sessions.get(id)
     if (!state || (!sessions.isInMemorySession(id) && state.projectRoot !== projectRoot)) {
@@ -152,7 +150,6 @@ export async function handleAcpSessionRoutes(
   const cancelMatch = SESSION_CANCEL_REGEX.exec(pathname)
   if (cancelMatch && req.method === "POST") {
     const id = decodeURIComponent(cancelMatch[1])
-    const projectRoot = getActiveProjectRoot()
     if (projectRoot) await sessions.restoreProjectSessions(projectRoot)
     const state = sessions.get(id)
     if (!state || (!sessions.isInMemorySession(id) && state.projectRoot !== projectRoot)) {
@@ -175,7 +172,6 @@ export async function handleAcpSessionRoutes(
     const requestId = decodeURIComponent(permissionMatch[2])
     const input = await readJsonPayload(req, res)
     if (!input) return true
-    const projectRoot = getActiveProjectRoot()
     if (projectRoot) await sessions.restoreProjectSessions(projectRoot)
     const state = sessions.get(id)
     if (!state || (!sessions.isInMemorySession(id) && state.projectRoot !== projectRoot)) {
@@ -283,7 +279,6 @@ export async function handleAcpSessionRoutes(
   const entryMatch = SESSION_ENTRY_REGEX.exec(pathname)
   if (entryMatch && req.method === "GET") {
     const id = decodeURIComponent(entryMatch[1])
-    const projectRoot = getActiveProjectRoot()
     if (projectRoot) await sessions.restoreProjectSessions(projectRoot)
     const state = sessions.get(id)
     if (!state || (!sessions.isInMemorySession(id) && state.projectRoot !== projectRoot)) {

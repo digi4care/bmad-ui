@@ -267,6 +267,7 @@ export class AcpSessionManager {
       mkdir(sessionDirectory, { recursive: true, mode: 0o700 }),
     ])
     const stderrLogPath = path.join(logsDir, `acp-${id}.stderr.log`)
+    assertChildLaunchAdmissionOpen()
     const child = spawn(harness.command, harness.args, {
       cwd,
       env: { ...process.env, ...harness.env },
@@ -469,10 +470,19 @@ export class AcpSessionManager {
     if (!Array.isArray(availableModes) || !availableModes.some((mode) => typeof mode === "object" && mode !== null && "id" in mode && mode.id === modeId)) {
       throw new AcpSessionOptionError("Unsupported mode")
     }
+    // handleSessionUpdate replaces modes for each current_mode_update. Keep
+    // the reference so a notification received during the request is detected,
+    // even when the requested mode was already selected.
     await session.connection.agent.request(acp.methods.agent.session.setMode, {
       sessionId: session.state.agentSessionId,
       modeId,
     })
+    const notificationUpdatedState =
+      session.state.modes !== modes && session.state.modes?.currentModeId === modeId
+    if (!notificationUpdatedState && session.state.modes) {
+      session.state.modes = { ...session.state.modes, currentModeId: modeId }
+      this.appendEvent(session, { type: "current_mode_update", currentModeId: modeId })
+    }
   }
 
   async setConfigOption(id: string, configId: string, value: string): Promise<void> {
@@ -497,11 +507,17 @@ export class AcpSessionManager {
     const selectOption = option as (acp.SessionConfigSelect & { type: "select" })
     const allowedValues = flattenSelectOptionValues(selectOption.options)
     if (!allowedValues.includes(value)) throw new AcpSessionOptionError("Unsupported config option value")
-    session.lastSetConfigOption = { configId, value }
+    const pending = { configId, value }
+    session.lastSetConfigOption = pending
     const response = await session.connection.agent.request(acp.methods.agent.session.setConfigOption, {
       sessionId: session.state.agentSessionId,
       configId,
       value,
+    }).catch((error: unknown) => {
+      if (session.lastSetConfigOption === pending) {
+        session.lastSetConfigOption = null
+      }
+      throw error
     })
     // Apply the full configOptions returned by the agent so UI state converges
     // even if no config_option_update notification is sent.
@@ -515,6 +531,7 @@ export class AcpSessionManager {
     }
     // lastSetConfigOption is cleared by handleSessionUpdate when the matching or stale notification arrives.
   }
+
 
   async shutdown(): Promise<void> {
     const liveSessions = [...this.sessions.values()].filter(
@@ -893,7 +910,7 @@ export class AcpSessionManager {
     this.endSubscribers(session)
   }
 
-  private handleConnectionClosed(session: SessionRuntime): void {
+  private async handleConnectionClosed(session: SessionRuntime): Promise<void> {
     if (session.state.status !== "active" && session.state.status !== "starting") return
     session.state.status = "failed"
     session.state.endedAt = new Date().toISOString()
@@ -901,6 +918,13 @@ export class AcpSessionManager {
     this.appendEvent(session, { type: "session_error", message: session.state.lastError })
     this.cancelPendingPermissions(session)
     this.endSubscribers(session)
+    if (session.child.exitCode === null && session.child.signalCode === null) {
+      await stopRuntimeProcessTrees(
+        [session.child],
+        CHILD_STOP_TIMEOUT_MS,
+        CHILD_FORCE_STOP_TIMEOUT_MS
+      )
+    }
   }
 
   private appendEvent(session: SessionRuntime, fields: Record<string, unknown>): void {

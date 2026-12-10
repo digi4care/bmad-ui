@@ -2,7 +2,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http"
 import type { ViteDevServer } from "vite"
 import { HarnessRegistry } from "../harness-registry.ts"
-import { getActiveProjectRoot } from "../project-context.ts"
+import { getActiveProjectRoot, getProjectRoot } from "../project-context.ts"
 import type { ProjectRegistry } from "../project-registry.ts"
 import { BrowserSessionCapacityError, type ServiceSecurity } from "../service-security.ts"
 import { handleAnalyticsRoutes } from "./analytics.ts"
@@ -79,7 +79,14 @@ export async function handleApiRequest(
   if (projectRegistry && (await handleProjectRoutes(requestUrl, req, res, projectRegistry)))
     return true
   if (
-    await handleAcpSessionRoutes(requestUrl, req, res, harnessRegistry ?? defaultHarnessRegistry)
+    await handleAcpSessionRoutes(
+      requestUrl,
+      req,
+      res,
+      harnessRegistry ?? defaultHarnessRegistry,
+      undefined,
+      projectRegistry ? undefined : getProjectRoot()
+    )
   )
     return true
 

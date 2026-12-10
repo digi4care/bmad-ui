@@ -436,11 +436,13 @@ function NewChatFlyout(props: {
                   ))}
                 </select>
                 <p className="new-chat-acp-project" title={activeProject?.path}>
-                  Project: {activeProject?.name ?? "No project selected"}
+                  {IS_GLOBAL_APP
+                    ? `Project: ${activeProject?.name ?? "No project selected"}`
+                    : "Current workspace"}
                 </p>
                 <button
                   className="cta new-chat-submit"
-                  disabled={startingAcp || !activeProject || !selectedHarnessId}
+                  disabled={startingAcp || (IS_GLOBAL_APP && !activeProject) || !selectedHarnessId}
                   onClick={() => void startAcpSession()}
                   type="button"
                 >
@@ -674,7 +676,9 @@ function RootLayout() {
 
           {/* Setup */}
           <Link
-            className={`sidebar-link sidebar-link-section ${isSetupActive ? "is-section-active" : ""}`}
+            className={`sidebar-link sidebar-link-section ${
+              isSetupActive ? "is-section-active" : ""
+            }`}
             to="/setup"
           >
             Setup
@@ -682,7 +686,9 @@ function RootLayout() {
 
           {/* Board */}
           <Link
-            className={`sidebar-link sidebar-link-section ${isBoardActive ? "is-section-active" : ""}`}
+            className={`sidebar-link sidebar-link-section ${
+              isBoardActive ? "is-section-active" : ""
+            }`}
             to="/board"
           >
             Board
@@ -690,7 +696,9 @@ function RootLayout() {
 
           {/* Documentation */}
           <Link
-            className={`sidebar-link sidebar-link-section ${isDocsActive ? "is-section-active" : ""}`}
+            className={`sidebar-link sidebar-link-section ${
+              isDocsActive ? "is-section-active" : ""
+            }`}
             to="/docs"
           >
             Documentation
@@ -698,7 +706,9 @@ function RootLayout() {
 
           {/* Agents */}
           <Link
-            className={`sidebar-link sidebar-link-section ${isAgentsActive ? "is-section-active" : ""}`}
+            className={`sidebar-link sidebar-link-section ${
+              isAgentsActive ? "is-section-active" : ""
+            }`}
             to="/agents"
           >
             Agents
