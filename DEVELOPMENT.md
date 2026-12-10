@@ -39,17 +39,19 @@ All commands run from `_bmad-ui`:
 | `pnpm run check:tests` | Vitest + Node session-lifecycle tests |
 | `pnpm run check:e2e` | Playwright end-to-end tests, run in a pinned Playwright container through Node.js Testcontainers |
 
-End-to-end tests require Docker. When `pnpm run check:e2e` runs, Node.js Testcontainers builds and runs the pinned Playwright 1.65.2 Noble image; the runner installs app dependencies inside the container with pnpm and the frozen lockfile. No separate image build is needed, and no host browser binaries or system dependencies need to be installed.
+End-to-end tests require Docker. When `pnpm run check:e2e` runs, Node.js Testcontainers builds and runs the runner image from `_bmad-ui/scripts/playwright-image/Dockerfile`; the runner installs app dependencies inside the container with pnpm and the frozen lockfile. No separate image build is needed, and no host browser binaries or system dependencies need to be installed.
 
-The container includes Node.js 24 and build tools so native dependencies can compile there. This keeps native builds in the same Playwright environment used to run the tests.
+The image derives from the pinned Playwright 1.65.2 Noble image and includes `build-essential` and Python. It bundles Node.js v24.24.0 from the official tarball with architecture-specific SHA-256 verification so native dependencies can compile inside the container.
 
 ## Testing
 
 - `pnpm run check:tests` runs Vitest (`--passWithNoTests`) and the Node session-lifecycle test.
-- End-to-end tests run with Playwright in the Node.js Testcontainers container; Docker is required. With no arguments, `pnpm run check:e2e` runs default mode (excluding `@global-app`) followed by global mode (including `@global-app`). Supplying filtered arguments runs only one default-mode invocation. For example, `pnpm run check:e2e -- --grep 'Workflow actions — Plan all stories'` runs a focused group without the global-app suite.
+- End-to-end tests run with Playwright in the Node.js Testcontainers container; Docker is required. With no arguments, `pnpm run check:e2e` runs default mode (excluding `@global-app`) followed by global mode (including `@global-app`). Supplying filtered arguments runs only one default-mode invocation. For example, `pnpm run check:e2e -- --grep 'Workflow actions — Plan all stories'` runs a focused group without the global-app suite. These tests use fixture-backed intercepted APIs, so they check the UI and requests against controlled responses rather than testing integration with a live server.
+
 ### Oracle checks
 
 Run `pnpm run check:oracles` from `_bmad-ui` to check both the story-selection Oracle and the ACP permission lifecycle Oracle. The story-selection Oracle compares the selector with an independent model. The permission Oracle generates one-request histories with disconnect/reconnect interruptions and one terminal selection, cancellation, timeout, or session shutdown. Its constructed scenarios also cover reconnect-then-select, an invalid option followed by a valid one, and duplicate resolution attempts.
+
 The command uses seed 1776 and samples up to 50 mutants per source file. All 22 current selector mutants fit within that sample, but ACP sources are sampled rather than exhaustively scanned, so this does not establish complete coverage.
 
 The permission Oracle compares the independent lifecycle model with public observations: HTTP responses, SSE and replayed events, and the outcome captured by a fake ACP agent. It checks that selected options were offered, and that cancellation and other terminal actions settle the request as expected. These checks do not prove integration with a live ACP agent or a browser, and do not replace end-to-end testing.
