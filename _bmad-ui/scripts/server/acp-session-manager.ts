@@ -267,6 +267,7 @@ export class AcpSessionManager {
       mkdir(sessionDirectory, { recursive: true, mode: 0o700 }),
     ])
     const stderrLogPath = path.join(logsDir, `acp-${id}.stderr.log`)
+    assertChildLaunchAdmissionOpen()
     const child = spawn(harness.command, harness.args, {
       cwd,
       env: { ...process.env, ...harness.env },
@@ -909,7 +910,7 @@ export class AcpSessionManager {
     this.endSubscribers(session)
   }
 
-  private handleConnectionClosed(session: SessionRuntime): void {
+  private async handleConnectionClosed(session: SessionRuntime): Promise<void> {
     if (session.state.status !== "active" && session.state.status !== "starting") return
     session.state.status = "failed"
     session.state.endedAt = new Date().toISOString()
@@ -917,6 +918,13 @@ export class AcpSessionManager {
     this.appendEvent(session, { type: "session_error", message: session.state.lastError })
     this.cancelPendingPermissions(session)
     this.endSubscribers(session)
+    if (session.child.exitCode === null && session.child.signalCode === null) {
+      await stopRuntimeProcessTrees(
+        [session.child],
+        CHILD_STOP_TIMEOUT_MS,
+        CHILD_FORCE_STOP_TIMEOUT_MS
+      )
+    }
   }
 
   private appendEvent(session: SessionRuntime, fields: Record<string, unknown>): void {

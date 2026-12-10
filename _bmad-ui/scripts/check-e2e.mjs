@@ -1,56 +1,122 @@
 #!/usr/bin/env node
-import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url"
+import { GenericContainer } from "testcontainers"
 
-const invocations = [
-	{
-		mode: "default",
-		args: ["--grep-invert", "@global-app"],
-		globalApp: false,
-	},
-	{
-		mode: "global-app",
-		args: ["--grep", "@global-app"],
-		globalApp: true,
-	},
-];
+const PLAYWRIGHT_IMAGE = "bmad-ui-playwright:v1.65.2-noble"
+const PLAYWRIGHT_IMAGE_CONTEXT = fileURLToPath(
+  new URL("./playwright-image/", import.meta.url),
+)
+const PNPM_VERSION = "12.26.0"
+const CONTAINER_WORKSPACE = "/workspace"
+const workspacePath = fileURLToPath(new URL("..", import.meta.url))
 
-let failed = false;
-
-for (const invocation of invocations) {
-	const env = { ...process.env };
-	if (invocation.globalApp) {
-		env.PLAYWRIGHT_GLOBAL_APP = "1";
-	} else {
-		delete env.PLAYWRIGHT_GLOBAL_APP;
-	}
-
-	console.log(`\nRunning ${invocation.mode} E2E tests...`);
-	const child = spawn(
-		"pnpm",
-		["exec", "playwright", "test", ...invocation.args],
-		{
-			env,
-			stdio: "inherit",
-			shell: process.platform === "win32",
-		},
-	);
-
-	const result = await new Promise((resolve) => {
-		child.once("error", (error) => resolve({ error }));
-		child.once("close", (code, signal) => resolve({ code, signal }));
-	});
-
-	if (result.error) {
-		console.error(`Could not start ${invocation.mode} E2E tests:`, result.error);
-		failed = true;
-	} else if (result.code !== 0 || result.signal !== null) {
-		console.error(
-			`${invocation.mode} E2E tests failed${result.signal ? ` (${result.signal})` : ` (exit ${result.code})`}.`,
-		);
-		failed = true;
-	}
+const forwardedArgs = process.argv.slice(2)
+if (forwardedArgs[0] === "--") {
+  forwardedArgs.shift()
 }
 
-if (failed) {
-	process.exitCode = 1;
+const invocations =
+  forwardedArgs.length === 0
+    ? [
+        {
+          mode: "default",
+          args: ["--grep-invert", "@global-app"],
+          globalApp: false,
+        },
+        {
+          mode: "global-app",
+          args: ["--grep", "@global-app"],
+          globalApp: true,
+        },
+      ]
+    : [{ mode: "filtered", args: forwardedArgs, globalApp: false }]
+
+const containerEnvironment = {}
+if (process.env.PLAYWRIGHT_PORT !== undefined) {
+  containerEnvironment.PLAYWRIGHT_PORT = process.env.PLAYWRIGHT_PORT
 }
+
+const execOptions = {
+  workingDir: CONTAINER_WORKSPACE,
+}
+
+function printOutput(result) {
+  if (result.stdout) {
+    process.stdout.write(result.stdout)
+  }
+  if (result.stderr) {
+    process.stderr.write(result.stderr)
+  }
+}
+
+let container
+let exitCode = 0
+
+try {
+  console.log(`Building Playwright image (${PLAYWRIGHT_IMAGE})...`)
+  const playwrightContainerImage = await GenericContainer.fromDockerfile(
+    PLAYWRIGHT_IMAGE_CONTEXT,
+  ).build(PLAYWRIGHT_IMAGE)
+  console.log(`Starting Playwright container (${PLAYWRIGHT_IMAGE})...`)
+  container = await playwrightContainerImage
+    .withCommand(["sleep", "infinity"])
+    .withWorkingDir(CONTAINER_WORKSPACE)
+    .withBindMounts([{ source: workspacePath, target: CONTAINER_WORKSPACE }])
+    .withTmpFs({ [`${CONTAINER_WORKSPACE}/node_modules`]: "rw,exec" })
+    .withSharedMemorySize(512 * 1024 * 1024)
+    .withEnvironment(containerEnvironment)
+    .start()
+
+  const packageManager = await container.exec(
+    ["npm", "install", "--global", `pnpm@${PNPM_VERSION}`],
+    execOptions,
+  )
+  printOutput(packageManager)
+  exitCode = packageManager.exitCode
+
+  if (exitCode === 0) {
+    const install = await container.exec(
+      ["pnpm", "--dir", CONTAINER_WORKSPACE, "install", "--frozen-lockfile", "--prod=false"],
+      execOptions,
+    )
+    printOutput(install)
+    exitCode = install.exitCode
+  }
+
+  if (exitCode === 0) {
+    for (const invocation of invocations) {
+      console.log(`\nRunning ${invocation.mode} E2E tests...`)
+      const result = await container.exec(
+        ["pnpm", "--dir", CONTAINER_WORKSPACE, "exec", "playwright", "test", ...invocation.args],
+        {
+          ...execOptions,
+          env: invocation.globalApp
+            ? { PLAYWRIGHT_GLOBAL_APP: "1" }
+            : {},
+        },
+      )
+      printOutput(result)
+      if (result.exitCode !== 0 && exitCode === 0) {
+        exitCode = result.exitCode
+      }
+    }
+  }
+} catch (error) {
+  console.error("Could not run E2E tests in the Playwright container:", error)
+  if (exitCode === 0) {
+    exitCode = 1
+  }
+} finally {
+  if (container) {
+    try {
+      await container.stop({ remove: true })
+    } catch (error) {
+      console.error("Could not clean up the Playwright container:", error)
+      if (exitCode === 0) {
+        exitCode = 1
+      }
+    }
+  }
+}
+
+process.exitCode = exitCode
