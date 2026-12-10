@@ -6,6 +6,7 @@ import {
   AcpSessionInactiveError,
   AcpSessionManager,
   AcpSessionNotFoundError,
+  AcpSessionOptionError,
   acpSessionManager,
 } from "../acp-session-manager.ts"
 import {
@@ -24,6 +25,8 @@ const SESSION_ENTRY_REGEX = /^\/api\/acp\/sessions\/([^/]+)$/
 const SESSION_EVENTS_REGEX = /^\/api\/acp\/sessions\/([^/]+)\/events$/
 const SESSION_PROMPT_REGEX = /^\/api\/acp\/sessions\/([^/]+)\/prompt$/
 const SESSION_CANCEL_REGEX = /^\/api\/acp\/sessions\/([^/]+)\/cancel$/
+const SESSION_MODE_REGEX = /^\/api\/acp\/sessions\/([^/]+)\/mode$/
+const SESSION_CONFIG_OPTION_REGEX = /^\/api\/acp\/sessions\/([^/]+)\/config-option$/
 const SESSION_PERMISSION_REGEX = /^\/api\/acp\/sessions\/([^/]+)\/permissions\/([^/]+)$/
 
 export async function handleAcpSessionRoutes(
@@ -194,6 +197,77 @@ export async function handleAcpSessionRoutes(
       } else if (error instanceof AcpPermissionOptionError) {
         sendJson(res, 400, { error: error.message })
       } else if (error instanceof AcpSessionInactiveError) {
+        sendJson(res, 409, { error: error.message })
+      } else {
+        sendJson(res, 500, { error: "ACP session operation failed" })
+      }
+    }
+    return true
+  }
+
+  const modeMatch = SESSION_MODE_REGEX.exec(pathname)
+  if (modeMatch && req.method === "POST") {
+    const id = decodeURIComponent(modeMatch[1])
+    const input = await readJsonPayload(req, res)
+    if (!input) return true
+    if (typeof input.modeId !== "string" || input.modeId.trim().length === 0) {
+      sendJson(res, 400, { error: "Invalid mode" })
+      return true
+    }
+    const projectRoot = getActiveProjectRoot()
+    if (projectRoot) await sessions.restoreProjectSessions(projectRoot)
+    const state = sessions.get(id)
+    if (!state || (!sessions.isInMemorySession(id) && state.projectRoot !== projectRoot)) {
+      sendJson(res, 404, { error: "ACP session not found" })
+      return true
+    }
+    try {
+      await sessions.setMode(id, input.modeId)
+      sendJson(res, 202, { accepted: true })
+    } catch (error) {
+      if (error instanceof AcpSessionOptionError) {
+        sendJson(res, 400, { error: error.message })
+      } else if (error instanceof AcpSessionNotFoundError) {
+        sendJson(res, 404, { error: error.message })
+      } else if (error instanceof AcpSessionBusyError || error instanceof AcpSessionInactiveError) {
+        sendJson(res, 409, { error: error.message })
+      } else {
+        sendJson(res, 500, { error: "ACP session operation failed" })
+      }
+    }
+    return true
+  }
+
+  const configOptionMatch = SESSION_CONFIG_OPTION_REGEX.exec(pathname)
+  if (configOptionMatch && req.method === "POST") {
+    const id = decodeURIComponent(configOptionMatch[1])
+    const input = await readJsonPayload(req, res)
+    if (!input) return true
+    if (typeof input.configId !== "string" || input.configId.trim().length === 0) {
+      sendJson(res, 400, { error: "Invalid config option" })
+      return true
+    }
+    const value = input.value
+    if (typeof value !== "string") {
+      sendJson(res, 400, { error: "Invalid config value" })
+      return true
+    }
+    const projectRoot = getActiveProjectRoot()
+    if (projectRoot) await sessions.restoreProjectSessions(projectRoot)
+    const state = sessions.get(id)
+    if (!state || (!sessions.isInMemorySession(id) && state.projectRoot !== projectRoot)) {
+      sendJson(res, 404, { error: "ACP session not found" })
+      return true
+    }
+    try {
+      await sessions.setConfigOption(id, input.configId, value as string)
+      sendJson(res, 202, { accepted: true })
+    } catch (error) {
+      if (error instanceof AcpSessionOptionError) {
+        sendJson(res, 400, { error: error.message })
+      } else if (error instanceof AcpSessionNotFoundError) {
+        sendJson(res, 404, { error: error.message })
+      } else if (error instanceof AcpSessionBusyError || error instanceof AcpSessionInactiveError) {
         sendJson(res, 409, { error: error.message })
       } else {
         sendJson(res, 500, { error: "ACP session operation failed" })

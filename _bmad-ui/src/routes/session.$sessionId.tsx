@@ -2,7 +2,10 @@ import { createRoute, Link, useNavigate, useParams } from "@tanstack/react-route
 import { type FormEvent, useCallback, useEffect, useRef, useState } from "react"
 import { StatusBadge } from "../app"
 import {
+  type AcpAvailableCommand,
   type AcpChatItem,
+  type AcpConfigOption,
+  type AcpConfigSelectOption,
   type AcpSessionEvent,
   type AcpSessionState,
   buildAcpChatItems,
@@ -820,6 +823,9 @@ function AcpChatView(props: { initial: AcpSessionState }) {
   const { initial } = props
   const navigate = useNavigate()
   const [session, setSession] = useState(initial)
+  const [availableCommands, setAvailableCommands] = useState<AcpAvailableCommand[]>(
+    initial.availableCommands ?? []
+  )
   const [events, setEvents] = useState<AcpSessionEvent[]>([])
   const [chatInput, setChatInput] = useState("")
   const [sending, setSending] = useState(false)
@@ -912,7 +918,10 @@ function AcpChatView(props: { initial: AcpSessionState }) {
       // Resync the snapshot on (re)connect so owner/status survive reconnects.
       void fetchAcpSession(session.id)
         .then((fresh) => {
-          if (!disposed && fresh) setSession(fresh)
+          if (!disposed && fresh) {
+            setSession(fresh)
+            setAvailableCommands(fresh.availableCommands ?? [])
+          }
         })
         .catch(() => undefined)
     }
@@ -941,6 +950,26 @@ function AcpChatView(props: { initial: AcpSessionState }) {
           status: event.code === 0 ? "closed" : "failed",
           endedAt: previous.endedAt ?? new Date().toISOString(),
         }))
+      } else if (event.type === "current_mode_update") {
+        const currentModeId = event.currentModeId
+        if (typeof currentModeId === "string") {
+          setSession((previous) =>
+            previous.modes ? { ...previous, modes: { ...previous.modes, currentModeId } } : previous
+          )
+        }
+      } else if (event.type === "config_option_update") {
+        setSession((previous) => ({
+          ...previous,
+          configOptions: Array.isArray(event.configOptions)
+            ? (event.configOptions as AcpConfigOption[])
+            : previous.configOptions,
+        }))
+      } else if (event.type === "available_commands_update") {
+        setAvailableCommands(
+          Array.isArray(event.availableCommands)
+            ? (event.availableCommands as AcpAvailableCommand[])
+            : []
+        )
       }
     }
     source.onerror = () => {
@@ -1070,7 +1099,7 @@ function AcpChatView(props: { initial: AcpSessionState }) {
           </div>
         ) : null}
         {promptInFlight ? (
-          <div className="chat-typing-indicator" aria-label="Assistant is responding" role="status">
+          <div className="chat-typing-indicator" role="status" aria-label="Assistant is responding">
             <span />
             <span />
             <span />
@@ -1105,47 +1134,230 @@ function AcpChatView(props: { initial: AcpSessionState }) {
             This ACP session has ended. Start a new chat to continue.
           </p>
         ) : (
-          <form className="chat-input-form" onSubmit={(event) => void handleSend(event)}>
-            <textarea
-              disabled={sending || session.status !== "active" || reconnecting}
-              onChange={(event) => setChatInput(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter" && !event.shiftKey) {
-                  event.preventDefault()
-                  event.currentTarget.form?.requestSubmit()
-                }
-              }}
-              placeholder="Send a prompt… (Enter to send, Shift+Enter for newline)"
-              ref={composerRef}
-              rows={1}
-              value={chatInput}
-            />
-            {promptInFlight ? (
-              <button
-                aria-label="Cancel prompt"
-                className="chat-send-btn acp-cancel-btn"
-                disabled={cancelPending}
-                onClick={() => void handleCancel()}
-                title="Cancel prompt"
-                type="button"
-              >
-                ✕
-              </button>
+          <>
+            {(() => {
+              const modes = session.modes
+              const configOptions = session.configOptions ?? []
+              const modelOption = configOptions.find((option) => option.category === "model")
+              const effortOption = configOptions.find(
+                (option) => option.category === "thought_level"
+              )
+              const modeOption = !modes
+                ? configOptions.find((option) => option.category === "mode")
+                : undefined
+              const flattenOptions = (option: typeof modelOption) =>
+                (option?.options ?? []).flatMap((item): AcpConfigSelectOption[] =>
+                  "options" in item && Array.isArray(item.options)
+                    ? item.options
+                    : [item as AcpConfigSelectOption]
+                )
+              return (
+                <div className="acp-session-controls">
+                  {modelOption ? (
+                    <label>
+                      Model
+                      <select
+                        aria-label="Model"
+                        disabled={session.status !== "active" || sending}
+                        onChange={(event) => {
+                          void apiFetch(
+                            `/api/acp/sessions/${encodeURIComponent(session.id)}/config-option`,
+                            {
+                              method: "POST",
+                              headers: { "Content-Type": "application/json" },
+                              body: JSON.stringify({
+                                configId: modelOption?.id ?? "",
+                                value: event.target.value,
+                              }),
+                            }
+                          )
+                            .then(async (response) => {
+                              if (!response.ok) throw new Error(await readAcpError(response))
+                            })
+                            .catch((error) => {
+                              setSendError(error instanceof Error ? error.message : String(error))
+                            })
+                        }}
+                        value={String(modelOption?.currentValue ?? "")}
+                      >
+                        {flattenOptions(modelOption).map((nested) => (
+                          <option key={String(nested.value)} value={String(nested.value)}>
+                            {nested.name}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  ) : null}
+                  {modes ? (
+                    <label>
+                      Mode
+                      <select
+                        aria-label="Mode"
+                        disabled={session.status !== "active" || sending}
+                        onChange={(event) => {
+                          void apiFetch(
+                            `/api/acp/sessions/${encodeURIComponent(session.id)}/mode`,
+                            {
+                              method: "POST",
+                              headers: { "Content-Type": "application/json" },
+                              body: JSON.stringify({ modeId: event.target.value }),
+                            }
+                          )
+                            .then(async (response) => {
+                              if (!response.ok) throw new Error(await readAcpError(response))
+                            })
+                            .catch((error) => {
+                              setSendError(error instanceof Error ? error.message : String(error))
+                            })
+                        }}
+                        value={modes.currentModeId}
+                      >
+                        {modes.availableModes.map((mode) => (
+                          <option key={mode.id} value={mode.id}>
+                            {mode.name}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  ) : modeOption ? (
+                    <label>
+                      Mode
+                      <select
+                        aria-label="Mode"
+                        disabled={session.status !== "active" || sending}
+                        onChange={(event) => {
+                          void apiFetch(
+                            `/api/acp/sessions/${encodeURIComponent(session.id)}/config-option`,
+                            {
+                              method: "POST",
+                              headers: { "Content-Type": "application/json" },
+                              body: JSON.stringify({
+                                configId: modeOption.id,
+                                value: event.target.value,
+                              }),
+                            }
+                          )
+                            .then(async (response) => {
+                              if (!response.ok) throw new Error(await readAcpError(response))
+                            })
+                            .catch((error) => {
+                              setSendError(error instanceof Error ? error.message : String(error))
+                            })
+                        }}
+                        value={String(modeOption.currentValue ?? "")}
+                      >
+                        {flattenOptions(modeOption).map((nested) => (
+                          <option key={String(nested.value)} value={String(nested.value)}>
+                            {nested.name}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  ) : null}
+                  {effortOption ? (
+                    <label>
+                      Reasoning effort
+                      <select
+                        aria-label="Reasoning effort"
+                        disabled={session.status !== "active" || sending}
+                        onChange={(event) => {
+                          void apiFetch(
+                            `/api/acp/sessions/${encodeURIComponent(session.id)}/config-option`,
+                            {
+                              method: "POST",
+                              headers: { "Content-Type": "application/json" },
+                              body: JSON.stringify({
+                                configId: effortOption.id,
+                                value: event.target.value,
+                              }),
+                            }
+                          )
+                            .then(async (response) => {
+                              if (!response.ok) throw new Error(await readAcpError(response))
+                            })
+                            .catch((error) => {
+                              setSendError(error instanceof Error ? error.message : String(error))
+                            })
+                        }}
+                        value={String(effortOption.currentValue ?? "")}
+                      >
+                        {flattenOptions(effortOption).map((nested) => (
+                          <option key={String(nested.value)} value={String(nested.value)}>
+                            {nested.name}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  ) : null}
+                </div>
+              )
+            })()}
+            {chatInput.startsWith("/") && availableCommands.length > 0 ? (
+              <div role="listbox">
+                {availableCommands
+                  .filter((command) =>
+                    command.name.startsWith(chatInput.slice(1).split(/\s/, 1)[0] ?? "")
+                  )
+                  .map((command) => (
+                    <div
+                      key={command.name}
+                      onClick={() => setChatInput(`/${command.name} `)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter" || event.key === " ") {
+                          event.preventDefault()
+                          setChatInput(`/${command.name} `)
+                        }
+                      }}
+                      role="option"
+                      tabIndex={0}
+                    >
+                      /{command.name} {command.description ?? ""}
+                    </div>
+                  ))}
+              </div>
             ) : null}
-            <button
-              className="chat-send-btn"
-              disabled={
-                sending ||
-                session.status !== "active" ||
-                chatInput.trim().length === 0 ||
-                reconnecting
-              }
-              title="Send prompt"
-              type="submit"
-            >
-              {sending ? "…" : "↑"}
-            </button>
-          </form>
+            <form className="chat-input-form" onSubmit={(event) => void handleSend(event)}>
+              <textarea
+                disabled={sending || session.status !== "active" || reconnecting}
+                onChange={(event) => setChatInput(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" && !event.shiftKey) {
+                    event.preventDefault()
+                    event.currentTarget.form?.requestSubmit()
+                  }
+                }}
+                placeholder="Send a prompt… (Enter to send, Shift+Enter for newline)"
+                ref={composerRef}
+                rows={1}
+                value={chatInput}
+              />
+              {promptInFlight ? (
+                <button
+                  aria-label="Cancel prompt"
+                  className="chat-send-btn acp-cancel-btn"
+                  disabled={cancelPending}
+                  onClick={() => void handleCancel()}
+                  title="Cancel prompt"
+                  type="button"
+                >
+                  ✕
+                </button>
+              ) : null}
+              <button
+                className="chat-send-btn"
+                disabled={
+                  sending ||
+                  session.status !== "active" ||
+                  chatInput.trim().length === 0 ||
+                  reconnecting
+                }
+                title="Send prompt"
+                type="submit"
+              >
+                {sending ? "…" : "↑"}
+              </button>
+            </form>
+          </>
         )}
       </footer>
     </main>
