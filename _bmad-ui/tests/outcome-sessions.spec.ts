@@ -13,6 +13,23 @@ function captureConsoleErrors(page: Page): string[] {
 	page.on("pageerror", (error) => errors.push(error.message));
 	return errors;
 }
+const ACTIVE_PROJECT = {
+	id: "/workspace/outcome-sessions",
+	name: "Outcome Sessions",
+	path: "/workspace/outcome-sessions",
+};
+
+test.beforeEach(async ({ page }) => {
+	await page.route("**/api/browser-session", async (route) => {
+		await route.fulfill({ json: { csrfToken: "test-csrf-token" } });
+	});
+	await page.route("**/api/projects", async (route) => {
+		await route.fulfill({
+			json: { activeProject: ACTIVE_PROJECT, recentProjects: [ACTIVE_PROJECT] },
+		});
+	});
+});
+
 
 test.describe("Sessions list — new outcome schema fields", () => {
 	test("sessions list renders all rows without JS errors", async ({ page }) => {
@@ -65,6 +82,7 @@ test.describe("Sessions list — new outcome schema fields", () => {
 		const errors = captureConsoleErrors(page);
 		const { session } = sessionWithLogsFixture;
 
+		await mockApi(page, "**/api/analytics", analyticsWithOutcomeFixture);
 		await mockApi(page, `**/api/session/${session.id}`, sessionWithLogsFixture);
 		await abortRoute(page, "**/api/events/**");
 
@@ -90,6 +108,7 @@ test.describe("Sessions list — new outcome schema fields", () => {
 		const errors = captureConsoleErrors(page);
 		const { session } = sessionWithLogsFixture;
 
+		await mockApi(page, "**/api/analytics", analyticsWithOutcomeFixture);
 		await mockApi(page, `**/api/session/${session.id}`, sessionWithLogsFixture);
 		await abortRoute(page, "**/api/events/**");
 
@@ -105,4 +124,27 @@ test.describe("Sessions list — new outcome schema fields", () => {
 		await expect(outcomeCell).toContainText("pushed");
 		expect(errors).toHaveLength(0);
 	});
+});
+test("analytics labels missing model and usage as unavailable rather than zero", async ({ page }) => {
+	const errors = captureConsoleErrors(page);
+	const fixture = {
+		...analyticsWithOutcomeFixture,
+		sessions: [
+			{
+				...analyticsWithOutcomeFixture.sessions[0],
+				sessionId: "session-unavailable-model-usage",
+				model: "Unavailable",
+				usage: null,
+			},
+		],
+	};
+	await mockApi(page, "**/api/analytics", fixture);
+	await page.goto("/analytics/sessions");
+
+	const row = page.locator("table tbody tr").first();
+	await expect(row.locator("td").nth(2)).toHaveText("Unavailable");
+	await expect(row.locator("td").nth(5)).toHaveText("Unavailable");
+	await expect(row.locator("td").nth(6)).toHaveText("Unavailable");
+	await expect(row.locator("td").nth(7)).toContainText("Unavailable");
+	expect(errors).toHaveLength(0);
 });

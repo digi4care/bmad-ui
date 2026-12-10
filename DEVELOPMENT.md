@@ -37,15 +37,16 @@ All commands run from `_bmad-ui`:
 | `pnpm run check:lint` | Biome linting and formatting checks |
 | `pnpm run check:types` | TypeScript type check |
 | `pnpm run check:tests` | Vitest + Node session-lifecycle tests |
-| `pnpm run check:e2e` | Playwright end-to-end tests |
+| `pnpm run check:e2e` | Playwright end-to-end tests, run in a pinned Playwright container through Node.js Testcontainers |
 
-Before the first end-to-end test run, install the Playwright browser binaries:
+End-to-end tests require Docker. When `pnpm run check:e2e` runs, Node.js Testcontainers builds and runs the pinned Playwright 1.65.2 Noble image; the runner installs app dependencies inside the container with pnpm and the frozen lockfile. No separate image build is needed, and no host browser binaries or system dependencies need to be installed.
 
-```bash
-pnpm exec playwright install
-```
+The container includes Node.js 24 and build tools so native dependencies can compile there. This keeps native builds in the same Playwright environment used to run the tests.
 
-On Linux, if Playwright reports missing system dependencies, install them with `pnpm exec playwright install --with-deps`.
+## Testing
+
+- `pnpm run check:tests` runs Vitest (`--passWithNoTests`) and the Node session-lifecycle test.
+- End-to-end tests run with Playwright in the Node.js Testcontainers container; Docker is required. With no arguments, `pnpm run check:e2e` runs default mode (excluding `@global-app`) followed by global mode (including `@global-app`). Supplying filtered arguments runs only one default-mode invocation. For example, `pnpm run check:e2e -- --grep 'Workflow actions — Plan all stories'` runs a focused group without the global-app suite.
 
 ## Quality Checks
 
@@ -63,10 +64,6 @@ CI enforces the same checks. Code style conventions:
 - Use named exports only
 - Use TanStack Query for data fetching (no `useEffect` for async operations)
 
-## Testing
-
-- `pnpm run check:tests` runs Vitest (`--passWithNoTests`) and the Node session-lifecycle test.
-- End-to-end tests run with Playwright via `pnpm run check:e2e`. After installing dependencies, install Chromium with `pnpm exec playwright install chromium` before running this command.
 
 ## Updating Dependencies
 

@@ -31,3 +31,9 @@ minimumReleaseAgeExclude:
 permissions:
   '@tanstack/react-router':
     skills: [migrate-from-react-router, react-router, router-query]
+  cpu-features:
+    build: true
+  protobufjs:
+    build: true
+  ssh2:
+    build: true

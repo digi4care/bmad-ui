@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { StatusBadge } from "../app"
 import { apiFetch } from "../lib/api"
 import { apiUrl, IS_LOCAL_MODE, PROD_DISABLED_TITLE } from "../lib/mode"
+import { selectStoriesToPlan } from "../lib/story-selection"
 import type {
   EpicDetailResponse,
   OverviewResponse,
@@ -342,14 +343,10 @@ function EpicDetailPage() {
     [stories]
   )
 
-  const storiesNeedingPlan = useMemo(() => {
-    const existingIds = new Set(stories.map((s) => s.id))
-    const fromPlanned = (data?.plannedStories ?? []).filter((pid) => !existingIds.has(pid))
-    const fromExisting = stories
-      .filter((s) => s.steps["bmad-create-story"] === "not-started")
-      .map((s) => s.id)
-    return [...fromPlanned, ...fromExisting]
-  }, [data?.plannedStories, stories])
+  const storiesNeedingPlan = useMemo(
+    () => selectStoriesToPlan(data?.plannedStories, stories),
+    [data?.plannedStories, stories]
+  )
 
   const showDevelopAllButton = useMemo(
     () => stories.some((s) => s.steps["bmad-create-story"] === "completed" && s.status !== "done"),
@@ -361,11 +358,7 @@ function EpicDetailPage() {
     setIsPlanning(true)
     setBulkError(null)
 
-    const existingIds = new Set(stories.map((s) => s.id))
-    const storiesToPlan = [
-      ...(data.plannedStories ?? []).filter((pid) => !existingIds.has(pid)),
-      ...stories.filter((s) => s.steps["bmad-create-story"] === "not-started").map((s) => s.id),
-    ]
+    const storiesToPlan = selectStoriesToPlan(data.plannedStories, stories)
 
     if (storiesToPlan.length === 0) {
       setIsPlanning(false)

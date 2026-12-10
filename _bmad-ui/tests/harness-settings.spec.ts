@@ -1,7 +1,159 @@
-import { expect, test } from "@playwright/test"
+import { expect, test, type Page } from "@playwright/test"
 
 const HARNESS_ID = "550e8400-e29b-41d4-a716-446655440000"
+type ProjectRecord = {
+  id: string
+  name: string
+  path: string
+  lastOpenedAt: string
+}
 
+type ProjectState = { activeProject: ProjectRecord | null; recentProjects: ProjectRecord[] }
+
+const PROJECT_A: ProjectRecord = {
+  id: "/workspace/project-a",
+  name: "Project A",
+  path: "/workspace/project-a",
+  lastOpenedAt: "2026-12-07T10:00:00.000Z",
+}
+const PROJECT_B: ProjectRecord = {
+  id: "/workspace/project-b",
+  name: "Project B",
+  path: "/workspace/project-b",
+  lastOpenedAt: "2026-12-07T11:00:00.000Z",
+}
+
+async function mockProjectGitSettings(page: Page, activeProject: ProjectRecord | null) {
+  let projects: ProjectState = {
+    activeProject,
+    recentProjects: [PROJECT_A, PROJECT_B],
+  }
+  const enabledByProject = new Map<string, boolean>([
+    [PROJECT_A.id, false],
+    [PROJECT_B.id, false],
+  ])
+  const writes: Array<{ projectId: string | null; enabled: boolean }> = []
+  await page.route("**/api/browser-session", async (route) => {
+    await route.fulfill({ json: { csrfToken: "test-csrf-token" } })
+  })
+
+
+  await page.route("**/api/projects", async (route) => {
+    await route.fulfill({ json: projects })
+  })
+  await page.route("**/api/projects/activate", async (route) => {
+    const { id } = route.request().postDataJSON() as { id: string }
+    const selectedProject = projects.recentProjects.find((project) => project.id === id)
+    if (selectedProject) projects = { ...projects, activeProject: selectedProject }
+    await route.fulfill({ json: projects })
+  })
+  await page.route("**/api/project/git-automation", async (route) => {
+    const projectId = projects.activeProject?.id ?? null
+    if (route.request().method() === "GET") {
+      await route.fulfill({
+        json: { enabled: projectId ? (enabledByProject.get(projectId) ?? false) : false },
+      })
+      return
+    }
+
+    const { enabled } = route.request().postDataJSON() as { enabled: boolean }
+    writes.push({ projectId, enabled })
+    if (projectId) enabledByProject.set(projectId, enabled)
+    await route.fulfill({
+      json: {
+        enabled,
+        message: enabled
+          ? "Git automation enabled for this project."
+          : "Git automation turned off for this project.",
+      },
+    })
+  })
+
+  return { enabledByProject, writes }
+}
+
+test("@global-app Git automation settings require an active project", async ({ page }) => {
+  await page.route("**/api/harnesses**", async (route) => {
+    await route.fulfill({ json: { harnesses: [] } })
+  })
+  const { writes } = await mockProjectGitSettings(page, null)
+
+  await page.goto("/settings")
+
+  await expect(
+    page.getByText("Open a project to configure Git automation.", { exact: true })
+  ).toBeVisible()
+  const chooseProject = page.getByText("Choose a project", { exact: true })
+  await expect(chooseProject).toBeVisible()
+  await expect(page.getByLabel("Enable Git/worktree automation after successful runs")).toHaveCount(0)
+  expect(writes).toEqual([])
+
+  await chooseProject.click()
+  await expect(page.getByRole("heading", { name: "Choose a project" })).toBeVisible()
+})
+
+test("@global-app Git automation opt-in is scoped to the active project", async ({ page }) => {
+  await page.route("**/api/harnesses**", async (route) => {
+    await route.fulfill({ json: { harnesses: [] } })
+  })
+  const { enabledByProject, writes } = await mockProjectGitSettings(page, PROJECT_A)
+
+  await page.goto("/settings")
+  let gitSettings = page
+    .locator("section.panel")
+    .filter({ has: page.getByRole("heading", { name: "Git automation" }) })
+  await expect(gitSettings.getByText(PROJECT_A.name)).toBeVisible()
+  await expect(
+    gitSettings.getByText("Applies only to this project: Project A (/workspace/project-a)", {
+      exact: true,
+    })
+  ).toBeVisible()
+
+  let toggle = page.getByLabel("Enable Git/worktree automation after successful runs")
+  await expect(toggle).toBeVisible()
+  await expect(toggle).not.toBeChecked()
+  await toggle.click()
+  await expect(
+    gitSettings.getByText(/Enabling Git automation allows merging session branches/)
+  ).toBeVisible()
+  expect(writes).toEqual([])
+
+  await page.getByRole("button", { name: "Cancel" }).click()
+  expect(writes).toEqual([])
+  await toggle.click()
+  await page.getByRole("button", { name: "Confirm enable" }).click()
+  await expect(page.getByRole("status")).toHaveText("Git automation enabled for this project.")
+  await expect(toggle).toBeChecked()
+  expect(writes).toEqual([{ projectId: PROJECT_A.id, enabled: true }])
+
+  await page.getByRole("button", { name: "Choose another project" }).click()
+  await expect(page.getByRole("heading", { name: "Choose a project" })).toBeVisible()
+  await page.getByRole("button", { name: /Project B/ }).click()
+  await page.goto("/settings")
+  gitSettings = page
+    .locator("section.panel")
+    .filter({ has: page.getByRole("heading", { name: "Git automation" }) })
+  await expect(gitSettings.getByText(PROJECT_B.name)).toBeVisible()
+  await expect(
+    gitSettings.getByText("Applies only to this project: Project B (/workspace/project-b)", {
+      exact: true,
+    })
+  ).toBeVisible()
+  toggle = page.getByLabel("Enable Git/worktree automation after successful runs")
+  await expect(toggle).toBeVisible()
+  await expect(toggle).not.toBeChecked()
+  expect(enabledByProject.get(PROJECT_B.id)).toBe(false)
+
+  await page.getByRole("button", { name: "Choose another project" }).click()
+  await expect(page.getByRole("heading", { name: "Choose a project" })).toBeVisible()
+  await page.getByRole("button", { name: /Project A/ }).click()
+  await page.goto("/settings")
+  toggle = page.getByLabel("Enable Git/worktree automation after successful runs")
+  await expect(toggle).toBeChecked()
+  expect(enabledByProject.get(PROJECT_A.id)).toBe(true)
+  expect(enabledByProject.get(PROJECT_B.id)).toBe(false)
+  expect(writes).toEqual([{ projectId: PROJECT_A.id, enabled: true }])
+})
 test("manages a harness through the Settings lifecycle", async ({ page }) => {
   let harnesses: Array<{
     id: string
@@ -71,6 +223,8 @@ test("manages a harness through the Settings lifecycle", async ({ page }) => {
 
     await route.continue()
   })
+  await mockProjectGitSettings(page, PROJECT_A)
+
 
   await page.goto("/settings")
   await page.getByRole("button", { name: "Add harness" }).click()

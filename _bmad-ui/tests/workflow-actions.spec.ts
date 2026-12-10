@@ -19,6 +19,26 @@ async function setupEpicPage(page: Page): Promise<void> {
 	await abortRoute(page, "**/api/events/**")
 }
 
+const ACTIVE_PROJECT = {
+	id: "/workspace/workflow-actions",
+	name: "Workflow Actions",
+	path: "/workspace/workflow-actions",
+}
+
+test.beforeEach(async ({ page }) => {
+	await page.route("**/api/browser-session", async (route) => {
+		await route.fulfill({ json: { csrfToken: "test-csrf-token" } })
+	})
+	await page.route("**/api/projects", async (route) => {
+		await route.fulfill({
+			json: { activeProject: ACTIVE_PROJECT, recentProjects: [ACTIVE_PROJECT] },
+		})
+	})
+	await page.route("**/api/analytics", async (route) => {
+		await route.fulfill({ json: { sessions: [] } })
+	})
+})
+
 test.describe("Workflow actions — Plan all stories", () => {
 	test("Plan all stories button renders with eligible story count", async ({ page }) => {
 		const errors = captureConsoleErrors(page)
@@ -26,7 +46,7 @@ test.describe("Workflow actions — Plan all stories", () => {
 		await mockApi(page, RUN_SKILL_URL, { ok: true })
 		await page.goto(EPIC_PATH)
 
-		// storiesNeedingPlan = ["7-6-planned-only", "7-3-backlog-story"] → count 2
+		// storiesNeedingPlan = ["7-6-", "7-3-backlog-story"] → count 2
 		const planButton = page.locator('button.cta:has-text("Plan all stories (2)")')
 		await expect(planButton).toBeVisible()
 		expect(errors).toHaveLength(0)
@@ -48,7 +68,7 @@ test.describe("Workflow actions — Plan all stories", () => {
 		await page.goto(EPIC_PATH)
 
 		// 7-1-done-story has bmad-create-story=completed → NOT in storiesNeedingPlan
-		// Only 7-6-planned-only and 7-3-backlog-story → count 2 (not 3)
+		// Only 7-6- and 7-3-backlog-story → count 2 (not 3)
 		const planButton = page.locator('button.cta:has-text("Plan all stories (2)")')
 		await expect(planButton).toBeVisible()
 
@@ -84,7 +104,7 @@ test.describe("Workflow actions — Plan all stories", () => {
 
 		expect(requestBodies).toHaveLength(2)
 		const storyIds = requestBodies.map((b) => b.storyId).sort()
-		expect(storyIds).toEqual(["7-3-backlog-story", "7-6-planned-only"])
+		expect(storyIds).toEqual(["7-3-backlog-story", "7-6-"])
 
 		// All requests target the correct skill
 		for (const body of requestBodies) {

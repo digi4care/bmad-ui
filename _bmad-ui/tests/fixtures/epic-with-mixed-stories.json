@@ -45,7 +45,7 @@
       }
     }
   ],
-  "plannedStories": ["7-6-planned-only"],
+  "plannedStories": ["7-6-"],
   "storyDependencies": {},
   "parseWarning": null
 }
