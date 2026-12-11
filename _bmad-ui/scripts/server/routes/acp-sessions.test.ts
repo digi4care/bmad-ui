@@ -22,7 +22,8 @@ const sessionManagers = new Set<AcpSessionManager>()
 async function createFixture(
   mode: "stream" | "cancel" | "prompt-error" | "permission" | "session-options" | "session-options-no-mode-update" | "session-options-config-rejected" | "connection-close",
   initialSessionManager: AcpSessionManager = new AcpSessionManager(),
-  initialLocalWorkspaceRoot?: string
+  initialLocalWorkspaceRoot?: string,
+  initialEnv?: Record<string, string>
 ) {
   sessionManagers.add(initialSessionManager)
   const root = await mkdtemp(path.join(tmpdir(), "bmad-ui-acp-session-"))
@@ -42,7 +43,7 @@ async function createFixture(
     args: ["--input-type=module", "-e", fakeAcpAgentScript(capturePath, mode)],
     cwd: null,
     enabled: true,
-    env: {},
+    env: initialEnv ?? {},
   }
   const harnessRegistry: HarnessRegistryPort = {
     list: async () => [harness],
@@ -1311,4 +1312,110 @@ describe("ACP session API", () => {
       else process.env.XDG_DATA_HOME = previousXdgDataHome
     }
   }, 10_000)
+
+  it("does not leak configured env secrets from child stderr into logs, state, or browser responses", async () => {
+    const secret = "split-secret-value-ABC123"
+    const fixture = await createFixture("stream", undefined, undefined, {
+      BMAD_UI_TEST_SECRET: secret,
+    })
+    const sessionId = await startSession(fixture.origin, fixture.harness.id)
+    const eventsResponse = await fetch(
+      `${fixture.origin}/api/acp/sessions/${encodeURIComponent(sessionId)}/events`
+    )
+    const reader = eventsResponse.body?.getReader()
+    try {
+      if (!reader) throw new Error("ACP event stream did not have a response body")
+      const nextEvent = createEventReader(reader)
+      await nextEventWithin(nextEvent)
+      const promptResponse = await fetch(
+        `${fixture.origin}/api/acp/sessions/${encodeURIComponent(sessionId)}/prompt`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ message: "Trigger stderr diagnostics" }),
+        }
+      )
+      expect(promptResponse.status).toBe(202)
+      const promptSent = await nextEventWithin(nextEvent)
+      expect(promptSent).toMatchObject({ type: "prompt_sent" })
+      let promptCompleted: { seq: number; type: string; [key: string]: unknown } | undefined
+      while (true) {
+        const streamedEvent = await nextEventWithin(nextEvent)
+        if (streamedEvent.type === "prompt_completed") {
+          promptCompleted = streamedEvent
+          break
+        }
+        expect(streamedEvent.type).toBe("agent_message_chunk")
+      }
+      expect(promptCompleted).toMatchObject({ type: "prompt_completed" })
+      await delay(100)
+
+      const pid = (await readCapture(fixture.capturePath)).pid
+      process.kill(pid, "SIGKILL")
+      const deadline = Date.now() + 3_000
+      while (Date.now() < deadline) {
+        const snapshotResponse = await fetch(
+          `${fixture.origin}/api/acp/sessions/${encodeURIComponent(sessionId)}`
+        )
+        if (snapshotResponse.status === 200) {
+          const payload = (await snapshotResponse.json()) as { session: { status: string } }
+          if (payload.session.status === "failed") break
+        }
+        await delay(25)
+      }
+
+      const snapshotResponse = await fetch(
+        `${fixture.origin}/api/acp/sessions/${encodeURIComponent(sessionId)}`
+      )
+      expect(snapshotResponse.status).toBe(200)
+      const snapshot = (await snapshotResponse.json()) as {
+        session: { status: string; lastError: string | null; stderrLogPath: string }
+      }
+      expect(snapshot.session.status).toBe("failed")
+      expect(JSON.stringify(snapshot)).not.toContain(secret)
+      if (snapshot.session.lastError !== null) {
+        expect(snapshot.session.lastError).not.toContain(secret)
+        if (snapshot.session.lastError.includes("FAKE_STDERR_DIAGNOSTIC")) {
+          expect(snapshot.session.lastError).toContain("[REDACTED]")
+        }
+      }
+
+      const persistedStderr = await readFile(snapshot.session.stderrLogPath, "utf8")
+      expect(persistedStderr).not.toContain(secret)
+      expect(persistedStderr).toContain("FAKE_STDERR_DIAGNOSTIC")
+      expect(persistedStderr).toContain("[REDACTED]")
+
+      const sessionDataDirectory = path.join(resolveProjectDataDirectory(fixture.projectRoot), "agents", "acp-sessions", sessionId)
+      const persistedEventFiles = await readFilesRecursively(sessionDataDirectory)
+      const persistedEvents = persistedEventFiles.join("\n")
+      expect(persistedEvents).not.toContain(secret)
+      expect(persistedEvents).toContain("session_error")
+      if (persistedEvents.includes("FAKE_STDERR_DIAGNOSTIC")) {
+        expect(persistedEvents).toContain("[REDACTED]")
+      }
+
+      const streamedAfterKill: Array<{ seq: number; type: string; [key: string]: unknown }> = []
+      while (true) {
+        try {
+          const streamedEvent = await nextEventWithin(nextEvent)
+          streamedAfterKill.push(streamedEvent)
+          if (streamedEvent.type === "session_closed") break
+        } catch (error) {
+          if (!(error instanceof Error && error.message === "ACP event stream ended before the expected event arrived")) {
+            throw error
+          }
+          break
+        }
+      }
+      expect(JSON.stringify(streamedAfterKill)).not.toContain(secret)
+
+      const allPersisted = await readFilesRecursively(path.dirname(snapshot.session.stderrLogPath))
+      for (const content of allPersisted) {
+        expect(content).not.toContain(secret)
+      }
+    } finally {
+      await reader?.cancel().catch(() => undefined)
+    }
+  }, 10_000)
+
 })

@@ -92,6 +92,7 @@ type SessionRuntime = {
   nextSeq: number
   subscribers: Set<ServerResponse>
   stderrTail: string
+  stderrCarry: string
   promptInFlight: boolean
   promptSettled: Promise<void> | null
   cancelRequested: boolean
@@ -103,6 +104,8 @@ type SessionRuntime = {
   persistenceQueue: Promise<void>
   persistedEventCount: number
   persistenceError: string | null
+  secretValues: readonly string[]
+  flushStderr: () => void
 }
 type PendingPermission = {
   requestId: string
@@ -172,6 +175,70 @@ function parsePersistedEvents(contents: string): SessionEvent[] {
     }
   }
   return events
+}
+
+const REDACTED_SECRET_MARKER = "[REDACTED]"
+
+function normalizeSecretValues(values: Iterable<string>): readonly string[] {
+  return [...new Set([...values].filter((value): value is string => typeof value === "string" && value.length > 0))].sort(
+    (a, b) => b.length - a.length
+  )
+}
+
+function redactSecretValues(text: string, secretValues: readonly string[]): string {
+  if (secretValues.length === 0 || text.length === 0) return text
+  let redacted = text
+  for (const secret of secretValues) {
+    if (!redacted.includes(secret)) continue
+    redacted = redacted.split(secret).join(REDACTED_SECRET_MARKER)
+  }
+  return redacted
+}
+
+function secretCarryLength(text: string, secretValues: readonly string[]): number {
+  let carry = 0
+  for (const secret of secretValues) {
+    const max = Math.min(secret.length - 1, text.length)
+    if (max <= carry) continue
+    const matched = longestSuffixPrefixMatch(text, secret, max)
+    if (matched > carry) carry = matched
+  }
+  return carry
+}
+
+function longestSuffixPrefixMatch(text: string, secret: string, max: number): number {
+  // Longest suffix of text that is also a prefix of secret, bounded to max
+  // (secret.length - 1) so a fully redacted secret never stays in the carry.
+  const table = buildPrefixTable(secret, max)
+  let matched = 0
+  const start = text.length - max
+  for (let index = start; index < text.length; index += 1) {
+    const char = text.charCodeAt(index)
+    while (matched > 0 && secret.charCodeAt(matched) !== char) {
+      matched = table[matched - 1] as number
+    }
+    if (secret.charCodeAt(matched) === char) {
+      matched += 1
+      if (matched === max) return max
+    }
+  }
+  return matched
+}
+
+function buildPrefixTable(secret: string, length: number): Int32Array {
+  const table = new Int32Array(length)
+  let matched = 0
+  for (let index = 1; index < length; index += 1) {
+    const char = secret.charCodeAt(index)
+    while (matched > 0 && secret.charCodeAt(matched) !== char) {
+      matched = table[matched - 1] as number
+    }
+    if (secret.charCodeAt(matched) === char) {
+      matched += 1
+    }
+    table[index] = matched
+  }
+  return table
 }
 
 type StartOutcome =
@@ -267,6 +334,7 @@ export class AcpSessionManager {
       mkdir(sessionDirectory, { recursive: true, mode: 0o700 }),
     ])
     const stderrLogPath = path.join(logsDir, `acp-${id}.stderr.log`)
+    const secretValues = normalizeSecretValues(Object.values(harness.env))
     assertChildLaunchAdmissionOpen()
     const child = spawn(harness.command, harness.args, {
       cwd,
@@ -296,6 +364,7 @@ export class AcpSessionManager {
       nextSeq: 0,
       subscribers: new Set(),
       stderrTail: "",
+      stderrCarry: "",
       promptInFlight: false,
       promptSettled: null,
       cancelRequested: false,
@@ -307,13 +376,40 @@ export class AcpSessionManager {
       persistenceQueue: Promise.resolve(),
       persistedEventCount: 0,
       persistenceError: null,
+      secretValues,
+      flushStderr: () => undefined,
     }
     this.sessions.set(id, session)
 
-    child.stderr?.on("data", (chunk: Buffer) => {
-      session.stderrTail = (session.stderrTail + chunk.toString("utf8")).slice(-STDERR_TAIL_BYTES)
-    })
-    child.stderr?.pipe(createWriteStream(stderrLogPath, { flags: "a" }))
+    const stderrLog = createWriteStream(stderrLogPath, { flags: "a" })
+    stderrLog.on("error", () => undefined)
+    const flushStderr = (): void => {
+      const flushed = redactSecretValues(session.stderrCarry, session.secretValues)
+      session.stderrCarry = ""
+      if (flushed.length === 0) return
+      session.stderrTail = (session.stderrTail + flushed).slice(-STDERR_TAIL_BYTES)
+      if (!stderrLog.writableEnded && !stderrLog.destroyed) stderrLog.write(flushed)
+    }
+    session.flushStderr = flushStderr
+    if (child.stderr) {
+      child.stderr.on("data", (chunk: Buffer) => {
+        const text = session.stderrCarry + chunk.toString("utf8")
+        const redacted = redactSecretValues(text, session.secretValues)
+        const carryLength = secretCarryLength(redacted, session.secretValues)
+        const safeEnd = redacted.length - carryLength
+        session.stderrCarry = redacted.slice(safeEnd)
+        const safe = redacted.slice(0, safeEnd)
+        if (safe.length === 0) return
+        session.stderrTail = (session.stderrTail + safe).slice(-STDERR_TAIL_BYTES)
+        if (!stderrLog.writableEnded && !stderrLog.destroyed) stderrLog.write(safe)
+      })
+      child.stderr.on("end", () => {
+        flushStderr()
+        stderrLog.end()
+      })
+    } else {
+      stderrLog.end()
+    }
 
     const exited = new Promise<StartOutcome>((resolve) => {
       child.once("exit", (code) => resolve({ type: "exit", code }))
@@ -355,7 +451,10 @@ export class AcpSessionManager {
         INITIALIZE_TIMEOUT_MS
       ).then(
         (): StartOutcome => ({ type: "initialized" }),
-        (error): StartOutcome => ({ type: "protocol-error", message: errorMessage(error) })
+        (error): StartOutcome => ({
+          type: "protocol-error",
+          message: redactSecretValues(errorMessage(error), session.secretValues),
+        })
       )
       const outcome = await Promise.race([initialized, exited, spawnError])
       if (outcome.type !== "initialized") {
@@ -371,7 +470,10 @@ export class AcpSessionManager {
           sessionId: result.sessionId,
           result,
         }),
-        (error): StartOutcome => ({ type: "protocol-error", message: errorMessage(error) })
+        (error): StartOutcome => ({
+          type: "protocol-error",
+          message: redactSecretValues(errorMessage(error), session.secretValues),
+        })
       )
       const newOutcome = await Promise.race([created, exited, spawnError])
       if (newOutcome.type !== "session-created") {
@@ -391,7 +493,7 @@ export class AcpSessionManager {
       if (session.state.status === "starting" || session.state.status === "active") {
         session.state.status = "failed"
         session.state.endedAt = new Date().toISOString()
-        session.state.lastError = errorMessage(error)
+        session.state.lastError = redactSecretValues(errorMessage(error), session.secretValues)
         this.appendEvent(session, {
           type: "session_error",
           message: session.state.lastError,
@@ -399,6 +501,9 @@ export class AcpSessionManager {
       }
       await stopRuntimeProcessTrees([child], CHILD_STOP_TIMEOUT_MS, CHILD_FORCE_STOP_TIMEOUT_MS)
       await session.persistenceQueue
+      const message = errorMessage(error)
+      const redactedMessage = redactSecretValues(message, session.secretValues)
+      if (redactedMessage !== message) throw new Error(redactedMessage)
       throw error
     }
   }
@@ -897,11 +1002,12 @@ export class AcpSessionManager {
       session.state.endedAt = new Date().toISOString()
       this.appendEvent(session, { type: "session_closed", code, signal })
     } else {
-      const stderr = session.stderrTail.trim()
+      session.flushStderr()
+      const tail = session.stderrTail.trim()
       session.state.status = "failed"
       session.state.endedAt = new Date().toISOString()
-      session.state.lastError = stderr
-        ? `ACP process exited (code ${code}): ${stderr.slice(0, 300)}`
+      session.state.lastError = tail
+        ? `ACP process exited (code ${code}): ${tail.slice(0, 300)}`
         : `ACP process exited (code ${code})`
       this.appendEvent(session, { type: "session_closed", code, signal })
       this.appendEvent(session, { type: "session_error", message: session.state.lastError })
@@ -972,7 +1078,7 @@ export class AcpSessionManager {
       if (session.cancelRequested) {
         this.appendEvent(session, { type: "prompt_cancelled" })
       } else {
-        this.appendEvent(session, { type: "session_error", message: errorMessage(error) })
+        this.appendEvent(session, { type: "session_error", message: redactSecretValues(errorMessage(error), session.secretValues) })
       }
     } finally {
       session.promptInFlight = false

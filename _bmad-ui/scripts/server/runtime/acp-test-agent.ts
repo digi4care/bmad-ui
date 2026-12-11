@@ -152,6 +152,15 @@ app.onRequest(acp.methods.agent.session.prompt, async ({ params, client }) => {
     .join("")
   await save({ cwd: sessionCwd, pid: process.pid, prompt })
   process.stderr.write("FAKE_STDERR_DIAGNOSTIC\\n")
+  const configuredSecret = process.env.BMAD_UI_TEST_SECRET
+  if (configuredSecret) {
+    const midpoint = Math.ceil(configuredSecret.length / 2)
+    process.stderr.write(configuredSecret.slice(0, midpoint))
+    const { promise, resolve } = Promise.withResolvers()
+    setTimeout(resolve, 10)
+    await promise
+    process.stderr.write(configuredSecret.slice(midpoint) + "\\n")
+  }
   if (mode === "prompt-error") {
     await client.notify(acp.methods.client.session.update, {
       sessionId: params.sessionId,

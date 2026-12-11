@@ -599,7 +599,9 @@ function SettingsPage() {
                   value={form.argsText}
                 />
                 <span className="harness-help">
-                  No shell expansion, pipes, or operators. Blank lines are ignored.
+                  Command and arguments are saved and visible in Settings; do not put credentials
+                  here. Put credentials in Environment variables. Harnesses requiring a literal
+                  secret argument are unsupported.
                 </span>
               </label>
               <label className="harness-field">
