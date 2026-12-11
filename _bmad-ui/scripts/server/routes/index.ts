@@ -112,15 +112,26 @@ export async function handleApiRequest(
   return true
 }
 
-export function attachApi(server: ViteDevServer): void {
+export interface AttachApiOptions {
+  resolveSecurity?: (req: IncomingMessage) => ServiceSecurity | undefined
+}
+
+export function attachApi(server: ViteDevServer, options: AttachApiOptions = {}): void {
   server.middlewares.use((req, res, next) => {
     if (!req.url?.startsWith("/api/")) {
       next()
       return
     }
 
+    const security = options.resolveSecurity?.(req)
+    if (options.resolveSecurity && !security) {
+      res.writeHead(503, { "Content-Type": "application/json" })
+      res.end(JSON.stringify({ error: "Service security is not ready" }))
+      return
+    }
+
     const requestUrl = new URL(req.url, "http://localhost")
-    void handleApiRequest(requestUrl, req, res).catch(() => {
+    void handleApiRequest(requestUrl, req, res, { security }).catch(() => {
       if (res.headersSent) return
       res.writeHead(500, { "Content-Type": "application/json" })
       res.end(JSON.stringify({ error: "Internal server error." }))

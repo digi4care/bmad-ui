@@ -1,4 +1,4 @@
-import { IS_GLOBAL_APP } from "./mode"
+import { IS_LOCAL_MODE } from "./mode"
 
 let csrfToken: string | null = null
 let bootstrapPromise: Promise<string> | null = null
@@ -40,7 +40,7 @@ export async function apiFetch(
   init: RequestInit = {}
 ): Promise<Response> {
   const method = (init.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase()
-  if (!IS_GLOBAL_APP || !["POST", "PUT", "PATCH", "DELETE"].includes(method)) {
+  if (!IS_LOCAL_MODE || !["POST", "PUT", "PATCH", "DELETE"].includes(method)) {
     return fetch(input, init)
   }
 
