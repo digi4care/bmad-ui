@@ -20,7 +20,7 @@ const activeServers = new Set<Server>()
 const sessionManagers = new Set<AcpSessionManager>()
 
 async function createFixture(
-  mode: "stream" | "cancel" | "prompt-error" | "permission" | "session-options" | "session-options-no-mode-update" | "session-options-config-rejected" | "connection-close" | "trailing-partial" | "late-stderr" | "other-stream-text" | "partial-session-id" | "session-options-partial" | "session-new-rejected" | "unknown-root-control" | "cross-type-chunk" | "hostile-event-envelope" | "literal-redacted-marker" | "embedded-redacted-marker" | "stderr-redacted-marker" | "shutdown-last-error" | "shutdown-buffered-tail",
+  mode: "stream" | "cancel" | "prompt-error" | "permission" | "session-options" | "session-options-no-mode-update" | "session-options-config-rejected" | "connection-close" | "connection-close-cancel" | "held-stdout-exit" | "trailing-partial" | "late-stderr" | "other-stream-text" | "partial-session-id" | "session-options-partial" | "session-new-rejected" | "unknown-root-control" | "cross-type-chunk" | "hostile-event-envelope" | "literal-redacted-marker" | "embedded-redacted-marker" | "stderr-redacted-marker" | "shutdown-last-error" | "shutdown-tail",
   initialSessionManager: AcpSessionManager = new AcpSessionManager(),
   initialLocalWorkspaceRoot?: string,
   initialEnv?: Record<string, string>,
@@ -175,6 +175,7 @@ type FakeAgentCapture = {
   trailingPartialStderrWritten?: boolean
   lateStderrChildStarted?: boolean
   lateStderrChildPid?: number
+  orphanPid?: number
 }
 function delay(milliseconds: number): Promise<void> {
   const { promise, resolve } = Promise.withResolvers<void>()
@@ -3096,6 +3097,7 @@ describe("ACP session API", () => {
     }
   }, 10_000)
 
+
   it("redacts configured env secrets from other streamed ACP update fields and persisted events", async () => {
     const secret = "split-secret-value-ABC123"
     const fixture = await createFixture("other-stream-text", undefined, undefined, {
@@ -3607,10 +3609,12 @@ describe("ACP session API", () => {
     }
   }, 10_000)
 
-  it("redacts a schema enum token when it is a prefix of a configured secret", async () => {
+  it("preserves a schema enum token when it is a prefix of a configured secret", async () => {
     const secret = "text-secret-value-ABC123"
+    const benignText = "text is an ordinary word"
     const midpoint = Math.ceil(secret.length / 2)
     const firstHalf = secret.slice(0, midpoint)
+    const promptText = `${benignText} safe-prefix-${firstHalf}-safe-suffix`
     const fixture = await createFixture("stream", undefined, undefined, {
       BMAD_UI_TEST_SECRET: secret,
     })
@@ -3624,10 +3628,10 @@ describe("ACP session API", () => {
     const promptResponse = await fetch(`${sessionUrl}/prompt`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ message: "Trigger secret-bearing stream" }),
+      body: JSON.stringify({ message: promptText }),
     })
     expect(promptResponse.status).toBe(202)
-    const streamed: Array<{ type?: string; content?: { type?: string } }> = []
+    const streamed: Array<{ type?: string; content?: { type?: string; text?: string } }> = []
     let promptCompleted = false
     while (!promptCompleted) {
       const streamedEvent = await nextEventWithin(nextEvent)
@@ -3637,8 +3641,15 @@ describe("ACP session API", () => {
     const contentEvents = streamed.filter((event) => event.content?.type !== undefined)
     expect(contentEvents.length).toBeGreaterThan(0)
     for (const event of contentEvents) {
-      expect(event.content?.type).not.toBe("text")
+      expect(event.content?.type).toBe("text")
     }
+    expect(
+      streamed.some(
+        (event) =>
+          event.type === "agent_message_chunk" &&
+          event.content?.text === "text is an ordinary word safe-prefix-[REDACTED]-safe-suffix",
+      ),
+    ).toBe(true)
     for (const value of [secret, firstHalf]) {
       expect(JSON.stringify(streamed)).not.toContain(value)
     }
@@ -4173,7 +4184,7 @@ describe("ACP session API", () => {
         try {
           const event = await nextEventWithin(nextEvent)
           terminalEvents.push(event)
-          if (event.type === "session_closed" || event.type === "session_error") break
+          if (event.type === "session_error") break
         } catch {
           break
         }
@@ -4187,6 +4198,35 @@ describe("ACP session API", () => {
       expect(snapshot.session.status).toBe("failed")
       expect(snapshot.session.lastError).toContain("FAKE_STDERR_DIAGNOSTIC")
       expect(snapshot.session.lastError).toContain("[REDACTED]")
+      expect(terminalEvents).toContainEqual(
+        expect.objectContaining({
+          type: "session_error",
+          message: expect.stringContaining("[REDACTED]"),
+        })
+      )
+      const replayResponse = await fetch(`${sessionUrl}/events`)
+      expect(replayResponse.status).toBe(200)
+      const replayReader = replayResponse.body?.getReader()
+      if (!replayReader) throw new Error("ACP replay stream did not have a response body")
+      const replayedEvents: Array<{ seq: number; type: string; [key: string]: unknown }> = []
+      try {
+        const nextReplay = createEventReader(replayReader)
+        while (true) {
+          try {
+            replayedEvents.push(await nextEventWithin(nextReplay))
+          } catch {
+            break
+          }
+        }
+      } finally {
+        await replayReader.cancel().catch(() => undefined)
+      }
+      expect(replayedEvents).toContainEqual(
+        expect.objectContaining({
+          type: "session_error",
+          message: expect.stringContaining("[REDACTED]"),
+        })
+      )
       const persistedStderr = await readFile(snapshot.session.stderrLogPath, "utf8")
       const persistedSession = await readFile(
         path.join(
@@ -4198,7 +4238,13 @@ describe("ACP session API", () => {
         ),
         "utf8"
       )
-      const observable = JSON.stringify({ snapshot, persistedStderr, persistedSession, terminalEvents })
+      const observable = JSON.stringify({
+        snapshot,
+        persistedStderr,
+        persistedSession,
+        terminalEvents,
+        replayedEvents,
+      })
       for (const value of [secret, firstHalf, tail]) expect(observable).not.toContain(value)
       expect(persistedStderr).toContain("FAKE_STDERR_DIAGNOSTIC")
       expect(persistedStderr).toContain("[REDACTED]")
@@ -4294,25 +4340,29 @@ describe("ACP session API", () => {
       const replayResponse = await fetch(
         `${fixture.origin}/api/acp/sessions/${encodeURIComponent(sessionId)}/events`
       )
+      expect(replayResponse.status).toBe(200)
       let replayedAggregate = ""
-      if (replayResponse.status === 200) {
-        const replayReader = replayResponse.body?.getReader()
-        try {
-          if (replayReader) {
-            const nextReplay = createEventReader(replayReader)
-            const replayedEvents: Array<{ seq: number; type: string; [key: string]: unknown }> = []
-            while (true) {
-              try {
-                replayedEvents.push(await nextEventWithin(nextReplay))
-              } catch {
-                break
-              }
-            }
-            replayedAggregate = JSON.stringify(replayedEvents)
+      const replayReader = replayResponse.body?.getReader()
+      if (!replayReader) throw new Error("ACP replay stream did not have a response body")
+      const replayedEvents: Array<{ seq: number; type: string; [key: string]: unknown }> = []
+      try {
+        const nextReplay = createEventReader(replayReader)
+        while (true) {
+          try {
+            replayedEvents.push(await nextEventWithin(nextReplay))
+          } catch {
+            break
           }
-        } finally {
-          await replayReader?.cancel().catch(() => undefined)
         }
+        replayedAggregate = JSON.stringify(replayedEvents)
+        expect(replayedEvents).toContainEqual(
+          expect.objectContaining({
+            type: "agent_message_chunk",
+            content: { type: "text", text: "[REDACTED]" },
+          })
+        )
+      } finally {
+        await replayReader.cancel().catch(() => undefined)
       }
       expect(replayedAggregate).not.toContain(secret)
       expect(replayedAggregate).not.toContain(tail)
@@ -4323,6 +4373,90 @@ describe("ACP session API", () => {
       expect(persistedAggregate).not.toContain(tail)
     } finally {
       await reader?.cancel().catch(() => undefined)
+    }
+  }, 10_000)
+
+  it("flushes pending redacted chunk carry before ending terminal SSE when a descendant holds stdout open", async () => {
+    const secret = "split-secret-value-ABC123"
+    const firstHalf = secret.slice(0, Math.ceil(secret.length / 2))
+    const fixture = await createFixture("held-stdout-exit", undefined, undefined, {
+      BMAD_UI_TEST_SECRET: secret,
+    })
+    const sessionId = await startSession(fixture.origin, fixture.harness.id)
+    const sessionUrl = `${fixture.origin}/api/acp/sessions/${encodeURIComponent(sessionId)}`
+    const eventsResponse = await fetch(`${sessionUrl}/events`)
+    const reader = eventsResponse.body?.getReader()
+    let orphanPid: number | undefined
+    try {
+      if (!reader) throw new Error("ACP event stream did not have a response body")
+      const nextEvent = createEventReader(reader)
+      expect(await nextEventWithin(nextEvent)).toMatchObject({
+        type: "session_status",
+        status: "active",
+      })
+      orphanPid = (await waitForCapture(
+        fixture.capturePath,
+        (capture) => typeof capture.orphanPid === "number",
+      )).orphanPid
+      if (orphanPid === undefined) throw new Error("Fake ACP descendant PID was not captured")
+
+      const promptResponse = await fetch(`${sessionUrl}/prompt`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message: "Exit while descendant holds stdout" }),
+      })
+      expect(promptResponse.status).toBe(202)
+      let terminalEvent: { seq: number; type: string; [key: string]: unknown } | undefined
+      while (terminalEvent?.type !== "session_closed") {
+        terminalEvent = await nextEventWithin(nextEvent)
+      }
+      expect(terminalEvent).toMatchObject({
+        type: "session_closed",
+        code: 0,
+      })
+      const liveTail = await nextEventWithin(nextEvent)
+      expect(liveTail).toMatchObject({
+        type: "agent_message_chunk",
+        content: { type: "text", text: "[REDACTED]" },
+      })
+      expect(JSON.stringify([terminalEvent, liveTail])).not.toContain(firstHalf)
+      await expect(nextEventWithin(nextEvent)).rejects.toThrow(
+        "ACP event stream ended before the expected event arrived",
+      )
+
+      const replayResponse = await fetch(`${sessionUrl}/events`)
+      expect(replayResponse.status).toBe(200)
+      const replayReader = replayResponse.body?.getReader()
+      if (!replayReader) throw new Error("ACP replay stream did not have a response body")
+      const replayed: Array<{ seq: number; type: string; [key: string]: unknown }> = []
+      try {
+        const nextReplay = createEventReader(replayReader)
+        while (true) {
+          try {
+            replayed.push(await nextEventWithin(nextReplay))
+          } catch {
+            break
+          }
+        }
+      } finally {
+        await replayReader.cancel().catch(() => undefined)
+      }
+      expect(replayed).toContainEqual(
+        expect.objectContaining({
+          type: "agent_message_chunk",
+          content: { type: "text", text: "[REDACTED]" },
+        })
+      )
+      expect(JSON.stringify(replayed)).not.toContain(firstHalf)
+    } finally {
+      await reader?.cancel().catch(() => undefined)
+      if (orphanPid !== undefined) {
+        try {
+          process.kill(orphanPid, "SIGTERM")
+        } catch {
+          // The fixture descendant may already have exited.
+        }
+      }
     }
   }, 10_000)
 

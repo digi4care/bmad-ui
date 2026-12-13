@@ -49,7 +49,7 @@ export async function handleAcpSessionRoutes(
   }
 
   if (pathname === SESSIONS_PATH && req.method === "GET") {
-    if (projectRoot) await sessions.restoreProjectSessions(projectRoot)
+    if (projectRoot) await sessions.restoreProjectSessions(projectRoot, registry)
     sendJson(res, 200, {
       sessions: sessions
         .list()
@@ -96,7 +96,7 @@ export async function handleAcpSessionRoutes(
   const eventsMatch = SESSION_EVENTS_REGEX.exec(pathname)
   if (eventsMatch && req.method === "GET") {
     const id = decodeURIComponent(eventsMatch[1])
-    if (projectRoot) await sessions.restoreProjectSessions(projectRoot)
+    if (projectRoot) await sessions.restoreProjectSessions(projectRoot, registry)
     const state = sessions.get(id)
     const buffered = sessions.bufferedEvents(id)
     if (
@@ -132,7 +132,7 @@ export async function handleAcpSessionRoutes(
       sendJson(res, 400, { error: "Message is required" })
       return true
     }
-    if (projectRoot) await sessions.restoreProjectSessions(projectRoot)
+    if (projectRoot) await sessions.restoreProjectSessions(projectRoot, registry)
     const state = sessions.get(id)
     if (!state || (!sessions.isInMemorySession(id) && state.projectRoot !== projectRoot)) {
       sendJson(res, 404, { error: "ACP session not found" })
@@ -150,7 +150,7 @@ export async function handleAcpSessionRoutes(
   const cancelMatch = SESSION_CANCEL_REGEX.exec(pathname)
   if (cancelMatch && req.method === "POST") {
     const id = decodeURIComponent(cancelMatch[1])
-    if (projectRoot) await sessions.restoreProjectSessions(projectRoot)
+    if (projectRoot) await sessions.restoreProjectSessions(projectRoot, registry)
     const state = sessions.get(id)
     if (!state || (!sessions.isInMemorySession(id) && state.projectRoot !== projectRoot)) {
       sendJson(res, 404, { error: "ACP session not found" })
@@ -172,7 +172,7 @@ export async function handleAcpSessionRoutes(
     const requestId = decodeURIComponent(permissionMatch[2])
     const input = await readJsonPayload(req, res)
     if (!input) return true
-    if (projectRoot) await sessions.restoreProjectSessions(projectRoot)
+    if (projectRoot) await sessions.restoreProjectSessions(projectRoot, registry)
     const state = sessions.get(id)
     if (!state || (!sessions.isInMemorySession(id) && state.projectRoot !== projectRoot)) {
       sendJson(res, 404, { error: "ACP session not found" })
@@ -215,7 +215,7 @@ export async function handleAcpSessionRoutes(
       return true
     }
     const projectRoot = getActiveProjectRoot()
-    if (projectRoot) await sessions.restoreProjectSessions(projectRoot)
+    if (projectRoot) await sessions.restoreProjectSessions(projectRoot, registry)
     const state = sessions.get(id)
     if (!state || (!sessions.isInMemorySession(id) && state.projectRoot !== projectRoot)) {
       sendJson(res, 404, { error: "ACP session not found" })
@@ -253,7 +253,7 @@ export async function handleAcpSessionRoutes(
       return true
     }
     const projectRoot = getActiveProjectRoot()
-    if (projectRoot) await sessions.restoreProjectSessions(projectRoot)
+    if (projectRoot) await sessions.restoreProjectSessions(projectRoot, registry)
     const state = sessions.get(id)
     if (!state || (!sessions.isInMemorySession(id) && state.projectRoot !== projectRoot)) {
       sendJson(res, 404, { error: "ACP session not found" })
@@ -279,7 +279,7 @@ export async function handleAcpSessionRoutes(
   const entryMatch = SESSION_ENTRY_REGEX.exec(pathname)
   if (entryMatch && req.method === "GET") {
     const id = decodeURIComponent(entryMatch[1])
-    if (projectRoot) await sessions.restoreProjectSessions(projectRoot)
+    if (projectRoot) await sessions.restoreProjectSessions(projectRoot, registry)
     const state = sessions.get(id)
     if (!state || (!sessions.isInMemorySession(id) && state.projectRoot !== projectRoot)) {
       sendJson(res, 404, { error: "ACP session not found" })

@@ -26,7 +26,7 @@ export type FakeAgentCapture = {
 
 export function fakeAcpAgentScript(
   capturePath: string,
-  mode: "stream" | "cancel" | "prompt-error" | "permission" | "session-options" | "session-options-no-mode-update" | "session-options-config-rejected" | "connection-close" | "connection-close-cancel" | "trailing-partial" | "late-stderr" | "other-stream-text" | "partial-session-id" | "session-options-partial" | "session-new-rejected" | "unknown-root-control" | "cross-type-chunk" | "hostile-event-envelope" | "literal-redacted-marker" | "embedded-redacted-marker" | "stderr-redacted-marker" | "shutdown-tail" | "shutdown-last-error",
+  mode: "stream" | "cancel" | "prompt-error" | "permission" | "session-options" | "session-options-no-mode-update" | "session-options-config-rejected" | "connection-close" | "connection-close-cancel" | "held-stdout-exit" | "trailing-partial" | "late-stderr" | "other-stream-text" | "partial-session-id" | "session-options-partial" | "session-new-rejected" | "unknown-root-control" | "cross-type-chunk" | "hostile-event-envelope" | "literal-redacted-marker" | "embedded-redacted-marker" | "stderr-redacted-marker" | "shutdown-tail" | "shutdown-last-error",
   permissionOptionIds?: readonly string[]
 ) {
   const sdkUrl = import.meta.resolve("@agentclientprotocol/sdk")
@@ -70,6 +70,13 @@ app.onRequest(acp.methods.agent.session.new, async ({ params, client }) => {
     throw new Error(secretPrefix)
   }
   const configuredSecret = process.env.BMAD_UI_TEST_SECRET
+  if (mode === "held-stdout-exit") {
+    orphanChild = spawn(
+      process.execPath,
+      ["--input-type=module", "-e", "setTimeout(() => process.exit(0), 10000)"],
+      { stdio: ["ignore", 1, "ignore"] },
+    )
+  }
   if (mode === "cancel") {
     orphanChild = spawn(process.execPath, ["--input-type=module", "-e", "setInterval(() => {}, 1000)"], {
       stdio: "ignore",
@@ -191,6 +198,22 @@ app.onRequest(acp.methods.agent.session.prompt, async ({ params, client }) => {
     .map((block) => block.text)
     .join("")
   await save({ cwd: sessionCwd, pid: process.pid, prompt })
+  if (mode === "held-stdout-exit") {
+    const configuredSecret = process.env.BMAD_UI_TEST_SECRET ?? ""
+    if (configuredSecret) {
+      await client.notify(acp.methods.client.session.update, {
+        sessionId: params.sessionId,
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          content: {
+            type: "text",
+            text: configuredSecret.slice(0, Math.ceil(configuredSecret.length / 2)),
+          },
+        },
+      })
+    }
+    process.exit(0)
+  }
   if (mode === "stderr-redacted-marker") {
     const configuredSecret = process.env.BMAD_UI_TEST_SECRET
     const midpoint = Math.ceil(configuredSecret.length / 2)
@@ -216,7 +239,7 @@ app.onRequest(acp.methods.agent.session.prompt, async ({ params, client }) => {
         update: {
           sessionUpdate: "tool_call",
           toolCallId,
-          rawInput: { query: firstHalf },
+          rawInput: { query: firstHalf, ["prefix-" + firstHalf + "-key"]: "safe" },
           content: [{ type: "content", content: { content: { type: "text", text: "prefix-" + firstHalf } } }],
           rawOutput: "prefix-" + firstHalf,
         },
@@ -270,7 +293,7 @@ app.onRequest(acp.methods.agent.session.prompt, async ({ params, client }) => {
         sessionId: params.sessionId,
         update: {
           sessionUpdate: "agent_message_chunk",
-          content: { type: "text", text: "safe-prefix-" + configuredSecret + "-safe-suffix" },
+          content: { type: "text", text: "safe-prefix-" + firstHalf + "-safe-suffix" },
         },
       })
       await client.notify(acp.methods.client.session.update, {
@@ -284,7 +307,7 @@ app.onRequest(acp.methods.agent.session.prompt, async ({ params, client }) => {
         sessionId: params.sessionId,
         update: {
           sessionUpdate: "plan_update",
-          plan: { type: "items", planId: "test-plan", entries: [{ content: "safe-prefix-" + configuredSecret + "-safe-suffix", priority: "high", status: "in_progress" }] },
+          plan: { type: "items", planId: "test-plan", entries: [{ content: "safe-prefix-" + firstHalf + "-safe-suffix", priority: "high", status: "in_progress" }] },
         },
       })
     }
@@ -466,7 +489,7 @@ app.onRequest(acp.methods.agent.session.prompt, async ({ params, client }) => {
   }
   if (mode === "embedded-redacted-marker" && configuredSecret) {
     const firstHalf = configuredSecret.slice(0, Math.ceil(configuredSecret.length / 2))
-    const text = firstHalf + "[REDACTED] safe"
+    const text = firstHalf + "[REDACTED] safe " + firstHalf + " trailing"
     await client.notify(acp.methods.client.session.update, {
       sessionId: params.sessionId,
       update: {

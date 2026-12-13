@@ -5,6 +5,7 @@ import { tmpdir } from "node:os"
 import { URL } from "node:url"
 import { afterEach, describe, expect, it } from "vitest"
 import { createServer as createViteServer } from "vite"
+import { setActiveProjectRoot } from "../project-context.ts"
 
 const viteServers: { close: () => Promise<void> }[] = []
 
@@ -24,7 +25,7 @@ async function startVite() {
   return { server, baseUrl }
 }
 
-function rawRequest(baseUrl: string, options: { method?: string; path?: string; headers?: Record<string, string> }) {
+function rawRequest(baseUrl: string, options: { method?: string; path?: string; headers?: Record<string, string>; body?: string }) {
   const url = new URL(options.path ?? "/", baseUrl)
   return new Promise<{ status: number; body: string; headers: Record<string, string | string[] | undefined> }>((resolve, reject) => {
     const req = httpRequest(
@@ -38,7 +39,7 @@ function rawRequest(baseUrl: string, options: { method?: string; path?: string; 
       }
     )
     req.on("error", reject)
-    if (options.method && options.method !== "GET" && options.method !== "HEAD") req.write("{}")
+    if (options.method && options.method !== "GET" && options.method !== "HEAD") req.write(options.body ?? "{}")
     req.end()
   })
 }
@@ -85,26 +86,47 @@ describe("Vite development API boundary", () => {
   })
 
   it("allows same-origin bootstrap plus valid CSRF mutation", async () => {
-    const { baseUrl } = await startVite()
-    const bootstrap = await rawRequest(baseUrl, {
-      path: "/api/browser-session",
-      headers: { Origin: baseUrl },
-    })
-    expect(bootstrap.status).toBe(200)
-    const cookie = String(bootstrap.headers["set-cookie"] ?? "").split(";", 1)[0]
-    const { csrfToken } = JSON.parse(bootstrap.body) as { csrfToken: string }
+    const projectRoot = await mkdtemp(path.join(tmpdir(), "bmad-ui-vite-csrf-"))
+    setActiveProjectRoot(projectRoot)
+    try {
+      const { baseUrl } = await startVite()
+      const bootstrap = await rawRequest(baseUrl, {
+        path: "/api/browser-session",
+        headers: { Origin: baseUrl },
+      })
+      expect(bootstrap.status).toBe(200)
+      const cookie = String(bootstrap.headers["set-cookie"] ?? "").split(";", 1)[0]
+      const { csrfToken } = JSON.parse(bootstrap.body) as { csrfToken: string }
 
-    const response = await rawRequest(baseUrl, {
-      method: "POST",
-      path: "/api/overview",
-      headers: {
-        Origin: baseUrl,
-        Cookie: cookie,
-        "Content-Type": "application/json",
-        "X-CSRF-Token": csrfToken,
-      },
-    })
-    expect(response.status).not.toBe(403)
+      const response = await rawRequest(baseUrl, {
+        method: "POST",
+        path: "/api/workflow/skip-step",
+        headers: {
+          Origin: baseUrl,
+          Cookie: cookie,
+          "Content-Type": "application/json",
+          "X-CSRF-Token": csrfToken,
+        },
+        body: JSON.stringify({ stepId: "csrf-boundary" }),
+      })
+      expect(response.status).toBe(200)
+      expect(JSON.parse(response.body)).toEqual({ status: "skipped", stepId: "csrf-boundary" })
+      const rejectedMutation = await rawRequest(baseUrl, {
+        method: "POST",
+        path: "/api/workflow/skip-step",
+        headers: {
+          Origin: baseUrl,
+          Cookie: cookie,
+          "Content-Type": "application/json",
+          "X-CSRF-Token": `${csrfToken}-invalid`,
+        },
+        body: JSON.stringify({ stepId: "invalid-csrf" }),
+      })
+      expect(rejectedMutation.status).toBe(403)
+    } finally {
+      setActiveProjectRoot(null)
+      await rm(projectRoot, { recursive: true, force: true })
+    }
   })
 })
 
@@ -113,6 +135,11 @@ describe("Vite development filesystem boundary", () => {
     const { baseUrl } = await startVite()
     const response = await rawRequest(baseUrl, { path: "/index.html" })
     expect(response.status).toBe(200)
+
+    const allowedFile = path.resolve("index.html").replace(/\\/g, "/")
+    const allowedFsResponse = await rawRequest(baseUrl, { path: `/@fs/${allowedFile}` })
+    expect(allowedFsResponse.status).toBe(200)
+    expect(allowedFsResponse.body).toContain("<title>BMAD UI")
   })
 
   it("rejects reading outside the allowed roots", async () => {
@@ -123,7 +150,7 @@ describe("Vite development filesystem boundary", () => {
     try {
       const { baseUrl } = await startVite()
       const response = await rawRequest(baseUrl, { path: `/@fs/${normalized}` })
-      expect(response.status).not.toBe(200)
+      expect(response.status).toBe(403)
     } finally {
       await rm(tempDir, { recursive: true, force: true })
     }

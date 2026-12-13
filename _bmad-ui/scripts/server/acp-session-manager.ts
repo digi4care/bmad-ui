@@ -91,6 +91,8 @@ type SessionRuntime = {
   child: ChildProcess
   connection: acp.ClientConnection | null
   connectionClosed: boolean
+  terminalDrainComplete: boolean
+  terminalDrainTimer: NodeJS.Timeout | null
   events: SessionEvent[]
   nextSeq: number
   subscribers: Set<ServerResponse>
@@ -313,6 +315,55 @@ const REDACTION_SCHEMA_KEYS: Record<string, true> = {
   uri: true,
   used: true,
   value: true,
+}
+const SCHEMA_CONTROL_VALUES: Readonly<Record<string, Readonly<Record<string, true>>>> = {
+  type: {
+    text: true,
+    image: true,
+    audio: true,
+    resource: true,
+    resource_link: true,
+    tool_use: true,
+    tool_result: true,
+    json: true,
+    binary: true,
+  },
+}
+
+const MIN_EMBEDDED_SECRET_PREFIX_LENGTH = 8
+
+function redactEmbeddedSecretPrefixFragments(
+  text: string,
+  secretValues: readonly string[],
+): string {
+  let redacted = text
+  for (const secret of secretValues) {
+    const minimumPrefixLength = Math.max(
+      MIN_EMBEDDED_SECRET_PREFIX_LENGTH,
+      Math.ceil(secret.length / 2),
+    )
+    if (minimumPrefixLength >= secret.length) continue
+    const prefix = secret.slice(0, minimumPrefixLength)
+    let searchIndex = 0
+    while (searchIndex < redacted.length) {
+      const index = redacted.indexOf(prefix, searchIndex)
+      if (index === -1) break
+      let matchLength = minimumPrefixLength
+      while (
+        matchLength < secret.length &&
+        index + matchLength < redacted.length &&
+        redacted.charCodeAt(index + matchLength) === secret.charCodeAt(matchLength)
+      ) {
+        matchLength += 1
+      }
+      redacted =
+        redacted.slice(0, index) +
+        REDACTED_SECRET_MARKER +
+        redacted.slice(index + matchLength)
+      searchIndex = index + REDACTED_SECRET_MARKER.length
+    }
+  }
+  return redacted
 }
 
 // Root-only dispatch/control string values. Protection is limited to exact known
@@ -708,6 +759,7 @@ function projectRestoredSessionEvents(
    rootProtectedControlValues?: Readonly<Record<string, Readonly<Record<string, true>>>>,
    rootControlValueAllowed = false,
    trustedHandles?: ReadonlyMap<string, string>,
+   schemaContentObject = false,
  ): T {
    if (secretValues.length === 0) return value
    if (typeof value === "string") {
@@ -716,21 +768,40 @@ function projectRestoredSessionEvents(
      // for an exact known canonical root-control value on a direct root field whose
      // full string was not changed by full-secret replacement. Full configured
      // secrets still win (equal/contained values are already replaced above).
-     // Nested/user-controlled payload strings (including schema enum-like values
-     // such as plan priority or content.type) must still be suffix-masked when they
-     // collide with a configured secret prefix.
+     // Nested/user-controlled payload strings are suffix-masked when they collide
+     // with a secret prefix. Only explicitly recognized schema type literals are
+     // exempted below; other enum-like values remain protected as possible secrets.
      const isKnownRootControlValue = rootControlValueAllowed && fullRedacted === value
+     const isKnownSchemaValue =
+       fullRedacted === value &&
+       schemaContentObject &&
+       fieldKey === "type" &&
+       Object.prototype.hasOwnProperty.call(SCHEMA_CONTROL_VALUES.type, value)
+     const isKnownControlValue = isKnownRootControlValue || isKnownSchemaValue
      const snapshotSafe =
-       maskPartialSuffix && !isKnownRootControlValue
+       maskPartialSuffix && !isKnownControlValue
          ? redactSnapshotTextSuffix(fullRedacted, secretValues, trustedHandles)
          : fullRedacted
-     return (snapshotSafe === value ? value : (snapshotSafe as T))
+     const safeValue =
+       maskPartialSuffix && !isKnownControlValue
+         ? redactEmbeddedSecretPrefixFragments(snapshotSafe, secretValues)
+         : snapshotSafe
+     return (safeValue === value ? value : (safeValue as T))
    }
    if (Array.isArray(value)) {
      let redactedItems: unknown[] | null = null
      for (let index = 0; index < value.length; index += 1) {
        const item = value[index] as unknown
-       const redacted = redactJsonValue(item, secretValues, maskPartialSuffix, fieldKey, undefined, false, trustedHandles)
+       const redacted = redactJsonValue(
+         item,
+         secretValues,
+         maskPartialSuffix,
+         fieldKey,
+         undefined,
+         false,
+         trustedHandles,
+         schemaContentObject,
+       )
        if (redacted !== item) {
          if (redactedItems === null) {
            redactedItems = value.slice(0, index)
@@ -761,12 +832,19 @@ function projectRestoredSessionEvents(
          undefined,
          childIsRootControlValue,
          trustedHandles,
+         (rootProtectedControlValues !== undefined &&
+           fieldKey === undefined &&
+           key === "content") ||
+           (schemaContentObject && (key === "content" || key === "type")),
        )
        const isSchemaKey = Object.prototype.hasOwnProperty.call(REDACTION_SCHEMA_KEYS, key)
        const fullRedactedKey = isSchemaKey ? key : redactSecretValues(key, secretValues)
        const redactedKey =
          maskPartialSuffix && !isSchemaKey
-           ? redactSnapshotTextSuffix(fullRedactedKey, secretValues, trustedHandles)
+           ? redactEmbeddedSecretPrefixFragments(
+               redactSnapshotTextSuffix(fullRedactedKey, secretValues, trustedHandles),
+               secretValues,
+             )
            : fullRedactedKey
        if (redactedChild !== child || redactedKey !== key) {
          if (redactedRecord === null) {
@@ -873,6 +951,22 @@ function redactChunkTextWithCarry(
   if (redacted.includes(REDACTED_SECRET_MARKER)) {
     redacted = redactSecretPrefixFragmentsBeforeEmbeddedRedactionMarkers(redacted, secretValues)
   }
+  let carryTextEnd = redacted.length
+  while (carryTextEnd >= REDACTED_SECRET_MARKER.length) {
+    const markerStart = carryTextEnd - REDACTED_SECRET_MARKER.length
+    if (!redacted.startsWith(REDACTED_SECRET_MARKER, markerStart)) break
+    carryTextEnd = markerStart
+  }
+  const embeddedCarryLength = secretCarryLength(
+    redacted.slice(0, carryTextEnd),
+    secretValues,
+  )
+  const embeddedSafeEnd = carryTextEnd - embeddedCarryLength
+  const safePrefix = redactEmbeddedSecretPrefixFragments(
+    redacted.slice(0, embeddedSafeEnd),
+    secretValues,
+  )
+  redacted = safePrefix + redacted.slice(embeddedSafeEnd)
   if (redacted.endsWith(REDACTED_SECRET_MARKER)) {
     // A literal/trailing redaction marker does not prove the preceding text is
     // safe: a secret-prefix fragment may sit immediately before it. Preserve
@@ -1195,6 +1289,8 @@ export class AcpSessionManager {
       child,
       connection: null,
       connectionClosed: false,
+      terminalDrainComplete: false,
+      terminalDrainTimer: null,
       events: [],
       nextSeq: 0,
       subscribers: new Set(),
@@ -1394,7 +1490,10 @@ export class AcpSessionManager {
       subscriber.end()
       return () => undefined
     }
-    if ((session.state.status === "closed" || session.state.status === "failed") && session.connectionClosed) {
+    if (
+      (session.state.status === "closed" || session.state.status === "failed") &&
+      (session.connectionClosed || session.terminalDrainComplete)
+    ) {
       subscriber.end()
       return () => undefined
     }
@@ -2028,11 +2127,23 @@ export class AcpSessionManager {
     // stopping), connection.closed defers subscriber close until this terminal event.
     if (session.connectionClosed) {
       this.endSubscribers(session)
+    } else {
+      session.terminalDrainTimer = setTimeout(() => {
+        session.terminalDrainTimer = null
+        session.terminalDrainComplete = true
+        this.flushPendingChunkSuffix(session)
+        this.endSubscribers(session)
+      }, SHUTDOWN_DRAIN_TIMEOUT_MS)
     }
   }
 
   private async handleConnectionClosed(session: SessionRuntime): Promise<void> {
     session.connectionClosed = true
+    session.terminalDrainComplete = true
+    if (session.terminalDrainTimer !== null) {
+      clearTimeout(session.terminalDrainTimer)
+      session.terminalDrainTimer = null
+    }
     // EOF/stream close is the live drain boundary: no more ACP stdout chunks can
     // arrive after this point. Flush any still-pending secret-prefix carry as a
     // redaction marker now; doing it earlier (terminal events / child exit) can
