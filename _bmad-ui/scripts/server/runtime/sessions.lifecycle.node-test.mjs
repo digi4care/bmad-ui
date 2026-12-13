@@ -3,6 +3,7 @@ import { spawn } from "node:child_process"
 import { once } from "node:events"
 import { access, mkdir, mkdtemp, readFile, rm, rmdir, writeFile } from "node:fs/promises"
 import { createServer } from "node:http"
+import { createInterface } from "node:readline"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { after, describe, it } from "node:test"
@@ -309,7 +310,8 @@ describe("launcher and process-tree lifecycle", () => {
       detached: true,
       stdio: ["ignore", "pipe", "ignore"],
     })
-    const childReady = once(child.stdout, "data")
+    const childOutput = createInterface({ input: child.stdout })
+    const childReady = once(childOutput, "line")
     const childClosed = once(child, "close")
     const processGroupId = child.pid
     assert.ok(processGroupId, "spawned shell must have a process id")
@@ -347,8 +349,9 @@ describe("launcher and process-tree lifecycle", () => {
     const serviceProbeClosed = once(serviceProbe, "close")
 
     try {
-      const [readyChunk] = await childReady
-      const descendantPid = Number(String(readyChunk).trim())
+      const [readyLine] = await childReady
+      childOutput.close()
+      const descendantPid = Number(readyLine.trim())
       assert.ok(Number.isInteger(descendantPid) && descendantPid > 0, "orphaned descendant pid must be known")
       await childClosed
       assert.notEqual(child.exitCode, null, "tracked root must have exited")
