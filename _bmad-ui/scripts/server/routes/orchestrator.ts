@@ -19,6 +19,7 @@ import {
 import { withProjectTransition } from "../project-registry.ts"
 import { parseJsonBody } from "./utils.ts"
 import * as bridge from "../acp-workflow-bridge.ts"
+import type { HarnessRuntimeConfig } from "../harness-registry.ts"
 
 const ORCHESTRATOR_INPUT_PATH_REGEX = /^\/api\/orchestrator\/input$/
 
@@ -41,7 +42,6 @@ export async function handleOrchestratorRoutes(
   registry?: { list(): Promise<unknown[]>; getRuntimeConfig(id: string): Promise<any> }
 ): Promise<boolean> {
   if (requestUrl.pathname === "/api/orchestrator/run" && req.method === "POST") {
-    const { projectRoot } = getProjectPaths()
     ensureRunningProcessStateIsFresh()
 
     if (runningProcess) {
@@ -72,26 +72,33 @@ export async function handleOrchestratorRoutes(
       res.end(JSON.stringify({ error: "ACP harness registry unavailable" }))
       return true
     }
-    // resolve harness
-    let harness: any
-    try {
-      if (body.harnessId) {
-        harness = await (registry as any).getRuntimeConfig(body.harnessId)
-      } else {
-        const list = registry ? await registry.list() : []
-        const enabled = (list as any[]).find((h: any) => h?.enabled)
-        if (!enabled) throw new Error("No enabled ACP harness")
-        harness = await (registry as any).getRuntimeConfig(enabled.id)
-      }
-    } catch {
-      res.writeHead(400, { "Content-Type": "application/json" })
-      res.end(JSON.stringify({ error: "Could not load ACP harness configuration." }))
-      return true
-    }
 
+    let harnessConfigError = false
     try {
+      // Dynamic import matches existing route usage in this file.
       const { acpSessionManager } = await import("../acp-session-manager.ts")
-      const session = await acpSessionManager.start(harness, projectRoot)
+      const session = await withProjectTransition(async () => {
+        const { projectRoot } = getProjectPaths()
+        let harness: HarnessRuntimeConfig
+        try {
+          if (body.harnessId) {
+            harness = await registry.getRuntimeConfig(body.harnessId)
+          } else {
+            const list = await registry.list()
+            const enabled = list.find((candidate): candidate is { id: string } => {
+              if (typeof candidate !== "object" || candidate === null) return false
+              if (!("id" in candidate) || !("enabled" in candidate)) return false
+              return typeof candidate.id === "string" && candidate.enabled === true
+            })
+            if (!enabled) throw new Error("No enabled ACP harness")
+            harness = await registry.getRuntimeConfig(enabled.id)
+          }
+        } catch (error) {
+          harnessConfigError = true
+          throw error
+        }
+        return acpSessionManager.start(harness, projectRoot)
+      })
       const message = prompt || (skill ? `/${skill}` : "")
       acpSessionManager.enqueuePrompt(session.id, message)
       bridge.setRunningOrchestratorAcpSessionId(session.id)
@@ -99,8 +106,13 @@ export async function handleOrchestratorRoutes(
       res.end(JSON.stringify({ status: "planned", sessionId: session.id }))
       return true
     } catch {
-      res.writeHead(500, { "Content-Type": "application/json" })
-      res.end(JSON.stringify({ error: "Could not start orchestrator session." }))
+      if (harnessConfigError) {
+        res.writeHead(400, { "Content-Type": "application/json" })
+        res.end(JSON.stringify({ error: "Could not load ACP harness configuration." }))
+      } else {
+        res.writeHead(500, { "Content-Type": "application/json" })
+        res.end(JSON.stringify({ error: "Could not start orchestrator session." }))
+      }
       return true
     }
   }

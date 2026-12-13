@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http"
+import { acpSessionManager } from "../acp-session-manager.ts"
 import { resolveProjectIdentity } from "../platform-paths.ts"
 import { setActiveProjectRoot } from "../project-context.ts"
 import { withProjectTransition, type ProjectRecord, type ProjectRegistry } from "../project-registry.ts"
@@ -104,7 +105,11 @@ export async function handleProjectRoutes(
 }
 
 function hasRunningAgentProcess(): boolean {
-  return runningProcess !== null || runningSessionProcesses.size > 0
+  return (
+    runningProcess !== null ||
+    runningSessionProcesses.size > 0 ||
+    acpSessionManager.hasNonTerminalSessions()
+  )
 }
 
 async function getProjectState(registry: ProjectRegistry, activeProject: ProjectRecord) {
