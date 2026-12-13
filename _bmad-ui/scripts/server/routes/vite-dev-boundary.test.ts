@@ -87,6 +87,9 @@ describe("Vite development API boundary", () => {
 
   it("allows same-origin bootstrap plus valid CSRF mutation", async () => {
     const projectRoot = await mkdtemp(path.join(tmpdir(), "bmad-ui-vite-csrf-"))
+    const mutationStepId = `csrf-boundary-${process.pid}`
+    const invalidStepId = `${mutationStepId}-invalid`
+    const artifactsDirectory = path.resolve("..", "_bmad-output", "planning-artifacts")
     setActiveProjectRoot(projectRoot)
     try {
       const { baseUrl } = await startVite()
@@ -107,10 +110,10 @@ describe("Vite development API boundary", () => {
           "Content-Type": "application/json",
           "X-CSRF-Token": csrfToken,
         },
-        body: JSON.stringify({ stepId: "csrf-boundary" }),
+        body: JSON.stringify({ stepId: mutationStepId }),
       })
       expect(response.status).toBe(200)
-      expect(JSON.parse(response.body)).toEqual({ status: "skipped", stepId: "csrf-boundary" })
+      expect(JSON.parse(response.body)).toEqual({ status: "skipped", stepId: mutationStepId })
       const rejectedMutation = await rawRequest(baseUrl, {
         method: "POST",
         path: "/api/workflow/skip-step",
@@ -120,11 +123,16 @@ describe("Vite development API boundary", () => {
           "Content-Type": "application/json",
           "X-CSRF-Token": `${csrfToken}-invalid`,
         },
-        body: JSON.stringify({ stepId: "invalid-csrf" }),
+        body: JSON.stringify({ stepId: invalidStepId }),
       })
       expect(rejectedMutation.status).toBe(403)
     } finally {
       setActiveProjectRoot(null)
+      await Promise.all(
+        [mutationStepId, invalidStepId].map((stepId) =>
+          rm(path.join(artifactsDirectory, `${stepId}.skipped`), { force: true }),
+        ),
+      )
       await rm(projectRoot, { recursive: true, force: true })
     }
   })
