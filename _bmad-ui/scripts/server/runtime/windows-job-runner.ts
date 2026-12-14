@@ -175,6 +175,7 @@ class WindowsJobRunnerChild extends EventEmitter {
   private readonly helper: ChildProcess
   private controlSocket: Socket | null = null
   private controlEverAttached = false
+  private controlUnavailable = false
   private releasedFlag = false
   private exitEmitted = false
   private closeEmitted = false
@@ -304,13 +305,39 @@ class WindowsJobRunnerChild extends EventEmitter {
     }
   }
 
+  private scheduleTerminateFallbackAfterWriteError(): void {
+    if (this.releasedFlag || this.forceReleaseRequested) return
+    if (this.helper.exitCode !== null || this.helper.signalCode !== null) return
+    // Bounded fallback: async control-pipe failure can drop a terminate message
+    // after write() accepted/queued it. Reuse the existing release path (Job
+    // Object / helper-handle close) so the target cannot be left running.
+    void this.forceReleaseJob(5000).catch(() => {})
+  }
+
+  handleControlUnavailable(): void {
+    // Control can never attach (connect timeout/failure). If terminate was
+    // requested before attachment, there is no replay path left; escalate.
+    this.controlUnavailable = true
+    if (!this.terminateRequested) return
+    this.scheduleTerminateFallbackAfterWriteError()
+  }
+
   private trySendControl(message: "terminate" | "release"): boolean {
     const socket = this.controlSocket
-    if (!socket || socket.destroyed || !socket.writable) return false
+    if (!socket || socket.destroyed || !socket.writable) {
+      if (message === "terminate") this.scheduleTerminateFallbackAfterWriteError()
+      return false
+    }
     try {
-      socket.write(`${message}\n`)
+      socket.write(`${message}\n`, (err) => {
+        if (!err) return
+        if (message !== "terminate") return
+        this.scheduleTerminateFallbackAfterWriteError()
+      })
+      // false means backpressure (bytes queued), not delivery failure.
       return true
     } catch {
+      if (message === "terminate") this.scheduleTerminateFallbackAfterWriteError()
       return false
     }
   }
@@ -398,11 +425,12 @@ class WindowsJobRunnerChild extends EventEmitter {
     if (this.releasedFlag) return
     this.releasedFlag = true
     this.forceReleaseRequested = true
-    activeHolders.delete(this)
+    // Keep holder registered until helper exit/close so service shutdown can
+    // still observe and force-release a helper that outlives logical exit/release.
     const hadControl = this.controlEverAttached
-    // Ask helper to release first (clean), then disconnect control pipe.
-    // Disconnect/release lets helper exit and close the Job handle itself.
-    this.trySendControl("release")
+    // Disconnect control pipe; helper treats disconnect/EOF as release and
+    // exits, closing the Job handle (KILL_ON_JOB_CLOSE). Do not queue a
+    // "release" control message and then destroy the socket before it flushes.
     this.destroyControlSocket()
     this.destroyStdin()
     try {
@@ -453,11 +481,25 @@ class WindowsJobRunnerChild extends EventEmitter {
     // performs the grace wait and then calls forceReleaseJob() to close the job.
     this.terminateRequested = true
     this.destroyStdin()
-    if (this.trySendControl("terminate")) return true
-    // Control not attached yet / send failed. If helper already exited there is
-    // nothing to terminate. Otherwise report failure so callers do not assume a
-    // live target/job was terminated; they may escalate to forceReleaseJob().
     if (this.helper.exitCode !== null || this.helper.signalCode !== null) return true
+
+    const socket = this.controlSocket
+    const socketUsable = !!socket && !socket.destroyed && socket.writable
+    if (!socketUsable) {
+      // Control not attached yet: keep terminate pending so attachControlSocket()
+      // can replay it. Do not force-release during normal startup before attach.
+      // If connect already failed, or the channel was lost after a prior attach,
+      // there is no replay path left; escalate now.
+      if (!this.controlEverAttached && !this.controlUnavailable) return true
+      this.scheduleTerminateFallbackAfterWriteError()
+      return false
+    }
+
+    if (this.trySendControl("terminate")) return true
+    // Synchronous write failure on an attached socket: schedule bounded fallback
+    // so callers that ignore the boolean (or cannot escalate) do not leave the
+    // target/job running. Async write errors are handled by trySendControl().
+    this.scheduleTerminateFallbackAfterWriteError()
     return false
   }
 
@@ -575,9 +617,9 @@ export function spawnWindowsJobRunner(spec: WindowsJobRunnerSpawnSpec): ChildPro
       wrapper.attachControlSocket(socket)
     },
     () => {
-      // No control pipe: we lose post-exit holder capability and graceful
-      // target termination over control channel. Force-stop can still release
-      // the helper handle.
+      // No control pipe: graceful terminate cannot be delivered/replayed.
+      // If terminate was already requested, escalate via bounded force-release.
+      wrapper.handleControlUnavailable()
     },
   )
 

@@ -590,4 +590,80 @@ describe("launcher and process-tree lifecycle", () => {
     releaseAllWindowsJobHelpers()
   })
 
+  it("drains complete stdout and stderr tails before wrapper close", {
+    skip: process.platform !== "win32",
+  }, async () => {
+    const payload = "a".repeat(256 * 1024)
+    const rootScript = [
+      "const fs = require('node:fs');",
+      "const payload = " + JSON.stringify(payload) + ";",
+      "fs.writeSync(1, payload);",
+      "fs.writeSync(1, 'STDOUT_TAIL_MARKER');",
+      "fs.writeSync(2, payload);",
+      "fs.writeSync(2, 'STDERR_TAIL_MARKER');",
+      "process.exit(0);",
+    ].join("\n")
+    const root = spawnManagedChild(process.execPath, ["-e", rootScript], {
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
+    })
+    assert.ok(root.pid, "managed root must have a pid")
+
+    let stdout = ""
+    let stderr = ""
+    root.stdout.setEncoding("utf8")
+    root.stdout.on("data", (chunk) => { stdout += chunk })
+    root.stderr.setEncoding("utf8")
+    root.stderr.on("data", (chunk) => { stderr += chunk })
+
+    await once(root, "close")
+
+    assert.ok(stdout.includes("STDOUT_TAIL_MARKER"), "stdout tail marker must survive the helper")
+    assert.ok(stderr.includes("STDERR_TAIL_MARKER"), "stderr tail marker must survive the helper")
+    assert.ok(stdout.includes(payload.slice(-1024)), "stdout payload tail must not be truncated")
+    assert.ok(stderr.includes(payload.slice(-1024)), "stderr payload tail must not be truncated")
+
+    const liveChildren = [...new Set([root, ...snapshotWindowsJobHelpers()])]
+    await stopRuntimeProcessTrees(liveChildren, 1_000, 1_000)
+    releaseAllWindowsJobHelpers()
+  })
+
+  it("retains a released helper in the holder registry until helper exit", {
+    skip: process.platform !== "win32",
+  }, async () => {
+    const root = spawnManagedChild(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
+    })
+    assert.ok(root.pid, "managed root must have a pid")
+
+    assert.ok(
+      snapshotWindowsJobHelpers().includes(root),
+      "helper must be registered in the holder registry at spawn"
+    )
+
+    releaseAllWindowsJobHelpers()
+
+    // release() must not drop the holder synchronously; retention lasts until
+    // the helper process actually exits (service shutdown observability).
+    assert.ok(
+      snapshotWindowsJobHelpers().includes(root),
+      "released helper must remain registered until helper exit"
+    )
+
+    const exitDeadline = Date.now() + 5_000
+    while (snapshotWindowsJobHelpers().includes(root) && Date.now() < exitDeadline) {
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    }
+
+    assert.ok(
+      !snapshotWindowsJobHelpers().includes(root),
+      "helper must be removed from the holder registry after helper exit"
+    )
+
+    const liveChildren = [...new Set([root, ...snapshotWindowsJobHelpers()])]
+    await stopRuntimeProcessTrees(liveChildren, 1_000, 1_000)
+    releaseAllWindowsJobHelpers()
+  })
+
 })

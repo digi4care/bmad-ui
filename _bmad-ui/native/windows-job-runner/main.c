@@ -651,14 +651,14 @@ done:
     return 0;
 }
 
-static void start_proxy(HANDLE read_handle, HANDLE write_handle) {
+static HANDLE start_proxy(HANDLE read_handle, HANDLE write_handle) {
     ProxyArgs *args = (ProxyArgs *)xmalloc(sizeof(ProxyArgs));
     HANDLE t;
     args->read_handle = read_handle;
     args->write_handle = write_handle;
     t = CreateThread(NULL, 0, proxy_thread, args, 0, NULL);
     if (!t) fatal("CreateThread failed");
-    CloseHandle(t);
+    return t;
 }
 
 static int is_mode(const char *value, const char *expected) {
@@ -965,6 +965,8 @@ int main(void) {
     HANDLE control_reader = NULL;
     HANDLE release_event = NULL;
     ControlReaderArgs *reader_args = NULL;
+    HANDLE stdout_proxy = NULL;
+    HANDLE stderr_proxy = NULL;
     int control_enabled = 0;
     int control_connected = 0;
 
@@ -1129,13 +1131,15 @@ int main(void) {
 
     /* Proxies: helper stdin(after config)->target stdin, target stdout/stderr->helper stdio. */
     if (child_stdin_write) {
-        start_proxy(stdin_h, child_stdin_write);
+        HANDLE stdin_proxy = start_proxy(stdin_h, child_stdin_write);
+        /* stdin proxy may block on parent input; do not join on shutdown. */
+        CloseHandle(stdin_proxy);
     }
     if (child_stdout_read) {
-        start_proxy(child_stdout_read, stdout_h);
+        stdout_proxy = start_proxy(child_stdout_read, stdout_h);
     }
     if (child_stderr_read) {
-        start_proxy(child_stderr_read, stderr_h);
+        stderr_proxy = start_proxy(child_stderr_read, stderr_h);
     }
 
     /* If a control client connects while target runs, read commands so JS can
@@ -1239,6 +1243,25 @@ int main(void) {
 
     CloseHandle(pi.hProcess);
     CloseHandle(job);
+
+    /* Join stdout/stderr proxies so tail output is drained before helper exit.
+     * Bounded wait avoids hanging forced shutdown if a pipe never drains. */
+    if (stdout_proxy) {
+        DWORD jw = WaitForSingleObject(stdout_proxy, 5000);
+        if (jw == WAIT_OBJECT_0) {
+            CloseHandle(stdout_proxy);
+            stdout_proxy = NULL;
+        }
+        /* On timeout, intentionally leak handle; process is exiting. */
+    }
+    if (stderr_proxy) {
+        DWORD jw = WaitForSingleObject(stderr_proxy, 5000);
+        if (jw == WAIT_OBJECT_0) {
+            CloseHandle(stderr_proxy);
+            stderr_proxy = NULL;
+        }
+        /* On timeout, intentionally leak handle; process is exiting. */
+    }
 
     /* Free config */
     free(cfg.command);
