@@ -25,6 +25,7 @@
 - Never switch, reset, clean, stash, force-push, or delete another worktree or branch without explicit per-action authorization.
 - Keep commits scoped; never stage broadly (`git add -A`).
 - Merge only after review findings are resolved and required checks pass. Never commit, push, or merge without explicit authorization.
+- For PR work, act as the reviewer of the existing `bmad-ui` project: continue from `_bmad-output/` and the available BMad tooling; do not initialize or reinstall BMad or scaffold another project unless explicitly asked. Review or push requests do not authorize a merge.
 
 <!-- bv-agent-instructions-v8 -->
 
