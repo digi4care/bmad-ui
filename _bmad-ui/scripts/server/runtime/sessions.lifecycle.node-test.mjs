@@ -414,4 +414,96 @@ describe("launcher and process-tree lifecycle", () => {
       }
     }
   })
+
+  it("stops a tracked root's lingering descendant on Windows after the root exits", {
+    skip: process.platform !== "win32",
+  }, async () => {
+    const rootScript = [
+      "const { spawn } = require('node:child_process');",
+      "const descendant = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'inherit', windowsHide: true });",
+      "console.log('DESCENDANT:' + descendant.pid);",
+      "setTimeout(() => process.exit(0), 100);",
+    ].join("\n")
+    const root = spawn(process.execPath, ["-e", rootScript], {
+      stdio: ["ignore", "pipe", "pipe"],
+    })
+    assert.ok(root.pid, "tracked root must have a pid")
+
+    let descendantPid = null
+    let stdout = ""
+    root.stdout.setEncoding("utf8")
+    root.stdout.on("data", (chunk) => {
+      stdout += chunk
+    })
+    let stderr = ""
+    root.stderr.setEncoding("utf8")
+    root.stderr.on("data", (chunk) => {
+      stderr += chunk
+    })
+
+    const cleanup = async () => {
+      if (descendantPid !== null) {
+        try {
+          process.kill(descendantPid, "SIGKILL")
+        } catch {
+          // Already gone.
+        }
+      }
+      try {
+        root.kill("SIGKILL")
+      } catch {
+        // Already gone.
+      }
+    }
+
+    try {
+      const descendantPidPromise = new Promise((resolve, reject) => {
+        const timeout = setTimeout(() => reject(new Error("descendant pid was not reported: " + stderr)), 5_000)
+        const onData = () => {
+          const match = stdout.match(/DESCENDANT:(\d+)/)
+          if (match) {
+            clearTimeout(timeout)
+            root.stdout.off("data", onData)
+            resolve(Number(match[1]))
+          }
+        }
+        root.stdout.on("data", onData)
+      })
+
+      descendantPid = await descendantPidPromise
+      assert.ok(Number.isInteger(descendantPid) && descendantPid > 0, "descendant pid must be known")
+
+      await once(root, "exit")
+      assert.notEqual(root.exitCode, null, "tracked root must have exited")
+
+      let descendantAlive = false
+      try {
+        process.kill(descendantPid, 0)
+        descendantAlive = true
+      } catch (error) {
+        if (error.code !== "ESRCH") throw error
+      }
+      assert.ok(descendantAlive, "descendant must remain alive after the tracked root exits")
+
+      await stopRuntimeProcessTrees([root], 1_000, 1_000)
+      let descendantGone = false
+      const shutdownDeadline = Date.now() + 5_000
+      while (Date.now() < shutdownDeadline) {
+        try {
+          process.kill(descendantPid, 0)
+        } catch (error) {
+          if (error.code === "ESRCH") {
+            descendantGone = true
+            break
+          }
+          throw error
+        }
+        await new Promise((resolve) => setTimeout(resolve, 50))
+      }
+      assert.ok(descendantGone, "stopRuntimeProcessTrees must terminate the lingering descendant")
+    } finally {
+      await cleanup()
+    }
+  })
+
 })
