@@ -73,7 +73,7 @@ describe("project API", () => {
         (error) => {
           if (res.headersSent) return
           res.writeHead(500, { "Content-Type": "application/json" })
-          res.end(JSON.stringify({ error: String(error) }))
+          res.end(JSON.stringify({ error: "Internal server error" }))
         }
       )
     })
