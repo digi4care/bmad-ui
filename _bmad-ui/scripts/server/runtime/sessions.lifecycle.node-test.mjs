@@ -596,7 +596,7 @@ describe("launcher and process-tree lifecycle", () => {
     const payload = "a".repeat(256 * 1024)
     const rootScript = [
       "const fs = require('node:fs');",
-      "const payload = " + JSON.stringify(payload) + ";",
+      "const payload = 'a'.repeat(256 * 1024);",
       "fs.writeSync(1, payload);",
       "fs.writeSync(1, 'STDOUT_TAIL_MARKER');",
       "fs.writeSync(2, payload);",
