@@ -3,7 +3,7 @@ import type { IncomingMessage, ServerResponse } from "node:http"
 import type { ViteDevServer } from "vite"
 import { HarnessRegistry } from "../harness-registry.ts"
 import { getActiveProjectRoot, getProjectRoot } from "../project-context.ts"
-import type { ProjectRegistry } from "../project-registry.ts"
+import { withProjectTransition, type ProjectRegistry } from "../project-registry.ts"
 import { BrowserSessionCapacityError, type ServiceSecurity } from "../service-security.ts"
 import { handleAnalyticsRoutes } from "./analytics.ts"
 import { handleAcpSessionRoutes } from "./acp-sessions.ts"
@@ -78,7 +78,22 @@ export async function handleApiRequest(
     return true
   if (projectRegistry && (await handleProjectRoutes(requestUrl, req, res, projectRegistry)))
     return true
-  if (
+  if (requestUrl.pathname === "/api/acp/sessions" && req.method === "POST") {
+    if (
+      await withProjectTransition(() =>
+        handleAcpSessionRoutes(
+          requestUrl,
+          req,
+          res,
+          harnessRegistry ?? defaultHarnessRegistry,
+          undefined,
+          projectRegistry ? undefined : getProjectRoot()
+        )
+      )
+    ) {
+      return true
+    }
+  } else if (
     await handleAcpSessionRoutes(
       requestUrl,
       req,
@@ -87,8 +102,9 @@ export async function handleApiRequest(
       undefined,
       projectRegistry ? undefined : getProjectRoot()
     )
-  )
+  ) {
     return true
+  }
 
   if (projectRegistry && !getActiveProjectRoot()) {
     res.writeHead(409, { "Content-Type": "application/json" })
@@ -112,15 +128,26 @@ export async function handleApiRequest(
   return true
 }
 
-export function attachApi(server: ViteDevServer): void {
+export interface AttachApiOptions {
+  resolveSecurity?: (req: IncomingMessage) => ServiceSecurity | undefined
+}
+
+export function attachApi(server: ViteDevServer, options: AttachApiOptions = {}): void {
   server.middlewares.use((req, res, next) => {
     if (!req.url?.startsWith("/api/")) {
       next()
       return
     }
 
+    const security = options.resolveSecurity?.(req)
+    if (options.resolveSecurity && !security) {
+      res.writeHead(503, { "Content-Type": "application/json" })
+      res.end(JSON.stringify({ error: "Service security is not ready" }))
+      return
+    }
+
     const requestUrl = new URL(req.url, "http://localhost")
-    void handleApiRequest(requestUrl, req, res).catch(() => {
+    void handleApiRequest(requestUrl, req, res, { security }).catch(() => {
       if (res.headersSent) return
       res.writeHead(500, { "Content-Type": "application/json" })
       res.end(JSON.stringify({ error: "Internal server error." }))

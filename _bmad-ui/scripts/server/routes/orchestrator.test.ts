@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 import { setRunningOrchestratorAcpSessionId } from "../acp-workflow-bridge.ts"
 import { acpSessionManager } from "../acp-session-manager.ts"
 import { setActiveProjectRoot } from "../project-context.ts"
-import { withProjectTransition } from "../project-registry.ts"
+import { ProjectRegistry, withProjectTransition } from "../project-registry.ts"
 import { getProjectPaths } from "../paths.ts"
 import { getAnalyticsStorePath } from "../analytics/store.ts"
 import type { HarnessRuntimeConfig } from "../harness-registry.ts"
@@ -125,7 +125,8 @@ async function callApi(
   method: "GET" | "POST",
   pathname: string,
   body: object | undefined,
-  harnessRegistry: HarnessRegistryPort
+  harnessRegistry: HarnessRegistryPort,
+  projectRegistry?: ProjectRegistry
 ) {
   const req = body === undefined ? Readable.from([]) : Readable.from([JSON.stringify(body)])
   req.method = method
@@ -134,7 +135,7 @@ async function callApi(
     new URL(pathname, "http://localhost"),
     req as IncomingMessage,
     result.res,
-    { harnessRegistry }
+    { harnessRegistry, projectRegistry }
   )
   expect(handled).toBe(true)
   return result
@@ -245,6 +246,65 @@ describe("orchestrator project transitions", () => {
 })
 
 describe("orchestrator run endpoint", () => {
+  it("does not start a captured-project ACP run after another project becomes active", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "bmad-ui-orchestrator-run-transition-"))
+    temporaryRoots.push(root)
+    const projectA = path.join(root, "project-a")
+    const projectB = path.join(root, "project-b")
+    await Promise.all([mkdir(projectA), mkdir(projectB)])
+    setActiveProjectRoot(projectA)
+    const projectRegistry = new ProjectRegistry({ dataDir: path.join(root, "data") })
+    await projectRegistry.open(projectA)
+
+    const fixture = await createAcpFixture()
+    setActiveProjectRoot(projectA)
+    const harnessLookupStarted = deferred()
+    const releaseHarnessLookup = deferred()
+    const delayedRegistry: HarnessRegistryPort = {
+      ...fixture.registry,
+      getRuntimeConfig: async (id) => {
+        harnessLookupStarted.resolve()
+        await releaseHarnessLookup.promise
+        return fixture.registry.getRuntimeConfig(id)
+      },
+    }
+
+    const run = callApi(
+      "POST",
+      "/api/orchestrator/run",
+      { prompt: "run in the captured project" },
+      delayedRegistry,
+      projectRegistry
+    )
+    await harnessLookupStarted.promise
+
+    const switchProjectPromise = callApi(
+      "POST",
+      "/api/projects/open",
+      { path: projectB },
+      fixture.registry,
+      projectRegistry
+    )
+    releaseHarnessLookup.resolve()
+    const [switchProject, runResult] = await Promise.all([switchProjectPromise, run])
+
+    if (switchProject.statusCode === 409) {
+      expect(getProjectPaths().projectRoot).toBe(projectA)
+      expect(runResult.statusCode).toBe(202)
+    } else {
+      expect(switchProject.statusCode).toBe(200)
+      expect(getProjectPaths().projectRoot).toBe(projectB)
+      expect(runResult.statusCode).not.toBe(202)
+      const sessions = await callApi(
+        "GET",
+        "/api/acp/sessions",
+        undefined,
+        fixture.registry,
+        projectRegistry
+      )
+      expect(sessions.json().sessions).toEqual([])
+    }
+  })
   it("returns a clear 400 without starting an ACP session when skill and prompt are absent", async () => {
     const fixture = await createAcpFixture()
     const result = await callApi(

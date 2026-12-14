@@ -8,7 +8,7 @@ import path from "node:path"
 import { after, describe, it } from "node:test"
 import { fileURLToPath } from "node:url"
 import { resolveUserDirectories } from "../platform-paths.ts"
-import { fakeAcpAgentScript } from "./acp-test-agent.ts"
+import { fakeAcpCancelAgentScript } from "./acp-test-agent.ts"
 
 const temporaryRoots = []
 const launcherPath = path.resolve(
@@ -288,7 +288,7 @@ describe("ACP service lifecycle", () => {
       const createHarness = await postJson(service.origin, browser, "/api/harnesses", {
         label: "Lifecycle ACP",
         command: process.execPath,
-        args: ["--input-type=module", "-e", fakeAcpAgentScript(capturePath, "cancel")],
+        args: ["--input-type=module", "-e", fakeAcpCancelAgentScript(capturePath)],
         cwd: null,
         enabled: true,
         env: {},
