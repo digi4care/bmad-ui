@@ -253,19 +253,34 @@ async function readCapture(capturePath: string): Promise<FakeAgentCapture> {
   return JSON.parse(await readFile(capturePath, "utf8")) as FakeAgentCapture
 }
 async function readFilesRecursively(directory: string): Promise<string[]> {
-  const entries = await readdir(directory, { withFileTypes: true }).catch((error: unknown) => {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return []
-    throw error
-  })
-  const contents = await Promise.all(
-    entries.map(async (entry) => {
-      const entryPath = path.join(directory, entry.name)
-      if (entry.isDirectory()) return readFilesRecursively(entryPath)
-      if (entry.isFile()) return [await readFile(entryPath, "utf8")]
-      return []
+  for (let attempt = 0; ; attempt += 1) {
+    const entries = await readdir(directory, { withFileTypes: true }).catch((error: unknown) => {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return []
+      throw error
     })
-  )
-  return contents.flat()
+
+    try {
+      const contents = await Promise.all(
+        entries.map(async (entry) => {
+          const entryPath = path.join(directory, entry.name)
+          if (entry.isDirectory()) return readFilesRecursively(entryPath)
+          if (entry.isFile()) return [await readFile(entryPath, "utf8")]
+          return []
+        })
+      )
+      return contents.flat()
+    } catch (error) {
+      if (
+        !(error instanceof Error) ||
+        !("code" in error) ||
+        error.code !== "ENOENT" ||
+        attempt >= 2
+      ) {
+        throw error
+      }
+      // Atomic JSON writes can rename a temp file after readdir captured its entry.
+    }
+  }
 }
 
 
