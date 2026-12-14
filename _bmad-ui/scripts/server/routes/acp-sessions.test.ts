@@ -3381,7 +3381,7 @@ describe("ACP session API", () => {
       }
 
       const requestId = permissionRequest.requestId
-      await waitForCapture(fixture.capturePath, (capture) => capture.permissionPending === true)
+      const capture = await waitForCapture(fixture.capturePath, (capture) => capture.permissionPending === true)
       const decisionResponse = await fetch(
         `${sessionUrl}/permissions/${encodeURIComponent(requestId)}`,
         {
@@ -3392,7 +3392,7 @@ describe("ACP session API", () => {
       )
       expect(decisionResponse.status).toBe(202)
 
-      const pid = (await readCapture(fixture.capturePath)).pid
+      const pid = capture.pid
       await stopChildAndCheckExit(fixture.getSessionManager(), pid)
     } finally {
       await reader?.cancel().catch(() => undefined)
