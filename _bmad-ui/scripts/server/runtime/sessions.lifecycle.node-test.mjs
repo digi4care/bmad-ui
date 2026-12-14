@@ -420,7 +420,8 @@ describe("launcher and process-tree lifecycle", () => {
   }, async () => {
     const rootScript = [
       "const { spawn } = require('node:child_process');",
-      "const descendant = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'inherit', windowsHide: true });",
+      "const descendant = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore', windowsHide: true });",
+      "descendant.unref();",
       "console.log('DESCENDANT:' + descendant.pid);",
       "setTimeout(() => process.exit(0), 100);",
     ].join("\n")
