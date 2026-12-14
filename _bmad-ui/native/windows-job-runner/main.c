@@ -759,6 +759,30 @@ static DWORD WINAPI control_connect_thread(LPVOID param) {
     return 0;
 }
 
+static void write_pipe_message(HANDLE pipe, const char *msg, DWORD len) {
+    OVERLAPPED ov;
+    HANDLE ev;
+    DWORD written = 0;
+    if (pipe == NULL || pipe == INVALID_HANDLE_VALUE) return;
+    ev = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (!ev) return;
+    memset(&ov, 0, sizeof(ov));
+    ov.hEvent = ev;
+    if (!WriteFile(pipe, msg, len, &written, &ov)) {
+        DWORD err = GetLastError();
+        if (err == ERROR_IO_PENDING) {
+            DWORD wr = WaitForSingleObject(ev, 5000);
+            if (wr == WAIT_OBJECT_0) {
+                GetOverlappedResult(pipe, &ov, &written, FALSE);
+            } else {
+                CancelIoEx(pipe, &ov);
+                GetOverlappedResult(pipe, &ov, &written, TRUE);
+            }
+        }
+    }
+    CloseHandle(ev);
+}
+
 static void write_control_message(HANDLE pipe, DWORD exit_code) {
     char msg[128];
     char num[32];
@@ -767,7 +791,6 @@ static void write_control_message(HANDLE pipe, DWORD exit_code) {
     int pos = 0;
     const char *prefix = "exit:";
     const char *suffix = "\n";
-    DWORD written = 0;
     size_t i;
     if (pipe == NULL || pipe == INVALID_HANDLE_VALUE) return;
     if (n == 0) { num[nd++] = '0'; }
@@ -781,8 +804,7 @@ static void write_control_message(HANDLE pipe, DWORD exit_code) {
     for (i = 0; prefix[i]; i++) msg[pos++] = prefix[i];
     for (i = 0; num[i]; i++) msg[pos++] = num[i];
     for (i = 0; suffix[i]; i++) msg[pos++] = suffix[i];
-    WriteFile(pipe, msg, (DWORD)pos, &written, NULL);
-    FlushFileBuffers(pipe);
+    write_pipe_message(pipe, msg, (DWORD)pos);
 }
 
 static void write_spawn_error(HANDLE pipe, DWORD winerr) {
@@ -793,7 +815,6 @@ static void write_spawn_error(HANDLE pipe, DWORD winerr) {
     int pos = 0;
     const char *prefix = "spawn_error:";
     const char *suffix = "\n";
-    DWORD written = 0;
     size_t i;
     if (pipe == NULL || pipe == INVALID_HANDLE_VALUE) return;
     if (n == 0) { num[nd++] = '0'; }
@@ -807,8 +828,7 @@ static void write_spawn_error(HANDLE pipe, DWORD winerr) {
     for (i = 0; prefix[i]; i++) msg[pos++] = prefix[i];
     for (i = 0; num[i]; i++) msg[pos++] = num[i];
     for (i = 0; suffix[i]; i++) msg[pos++] = suffix[i];
-    WriteFile(pipe, msg, (DWORD)pos, &written, NULL);
-    FlushFileBuffers(pipe);
+    write_pipe_message(pipe, msg, (DWORD)pos);
 }
 
 static DWORD map_spawn_failure_exit_code(DWORD winerr) {
@@ -828,11 +848,39 @@ static DWORD WINAPI control_reader_thread(LPVOID param) {
     char buf[256];
     char linebuf[256];
     size_t line_len = 0;
-    DWORD got = 0;
+    OVERLAPPED ov;
+    HANDLE ev = CreateEventW(NULL, TRUE, FALSE, NULL);
+
+    if (!ev) {
+        SetEvent(args->release_event);
+        return 0;
+    }
+    memset(&ov, 0, sizeof(ov));
+    ov.hEvent = ev;
 
     for (;;) {
+        DWORD got = 0;
         DWORD bi;
-        if (!ReadFile(args->pipe, buf, sizeof(buf), &got, NULL) || got == 0) break;
+        BOOL ok;
+        ResetEvent(ev);
+        ok = ReadFile(args->pipe, buf, sizeof(buf), NULL, &ov);
+        if (!ok) {
+            DWORD err = GetLastError();
+            if (err == ERROR_IO_PENDING) {
+                DWORD wr = WaitForSingleObject(ev, INFINITE);
+                if (wr != WAIT_OBJECT_0) {
+                    CancelIoEx(args->pipe, &ov);
+                    GetOverlappedResult(args->pipe, &ov, &got, TRUE);
+                    break;
+                }
+                if (!GetOverlappedResult(args->pipe, &ov, &got, FALSE)) break;
+            } else {
+                break;
+            }
+        } else {
+            if (!GetOverlappedResult(args->pipe, &ov, &got, FALSE)) break;
+        }
+        if (got == 0) break;
         for (bi = 0; bi < got; bi++) {
             char c = (char)buf[bi];
             if (c == '\n' || c == '\r') {
@@ -844,6 +892,7 @@ static DWORD WINAPI control_reader_thread(LPVOID param) {
                         TerminateProcess(args->target_process, 1);
                     } else if (strcmp(linebuf, "release") == 0) {
                         SetEvent(args->release_event);
+                        CloseHandle(ev);
                         return 0;
                     }
                     line_len = 0;
@@ -855,6 +904,7 @@ static DWORD WINAPI control_reader_thread(LPVOID param) {
     }
 
     /* Disconnect/error also means release. */
+    CloseHandle(ev);
     SetEvent(args->release_event);
     return 0;
 }

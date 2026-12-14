@@ -426,9 +426,12 @@ describe("launcher and process-tree lifecycle", () => {
     const rootScript = [
       "const { spawn } = require('node:child_process');",
       "const descendant = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore', windowsHide: true });",
-      "descendant.unref();",
-      "console.log('DESCENDANT:' + descendant.pid);",
-      "setTimeout(() => process.exit(0), 100);",
+      "descendant.on('error', (error) => { console.error('DESCENDANT_ERROR:' + (error && error.message ? error.message : error)); process.exit(1); });",
+      "descendant.on('spawn', () => {",
+      "  descendant.unref();",
+      "  console.log('DESCENDANT:' + descendant.pid);",
+      "  setTimeout(() => process.exit(0), 100);",
+      "});",
     ].join("\n")
     const root = spawnManagedChild(process.execPath, ["-e", rootScript], {
       stdio: ["ignore", "pipe", "pipe"],
