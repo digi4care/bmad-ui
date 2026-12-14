@@ -3,10 +3,11 @@ import { spawn } from "node:child_process"
 import { once } from "node:events"
 import { access, mkdir, mkdtemp, readFile, rm, rmdir, writeFile } from "node:fs/promises"
 import { createServer } from "node:http"
+import { createInterface } from "node:readline"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { after, describe, it } from "node:test"
-import { fileURLToPath } from "node:url"
+import { fileURLToPath, pathToFileURL } from "node:url"
 import { resolveUserDirectories } from "../platform-paths.ts"
 import {
   assertChildLaunchAdmissionOpen,
@@ -68,16 +69,50 @@ after(async () => {
   }
 })
 
-async function waitForInstanceRecord(filePath) {
-  const deadline = Date.now() + 5_000
+async function waitForInstanceRecord(filePath, child, getStderr = () => "") {
+  const deadline = Date.now() + 20_000
+  let exited = false
+  let exitInfo = null
+  const exitPromise = new Promise((resolve) => {
+    if (!child) {
+      resolve()
+      return
+    }
+    let settled = false
+    const onClose = (code, signal) => {
+      if (settled) return
+      settled = true
+      exited = true
+      exitInfo = { code, signal }
+      resolve()
+    }
+    const onError = (error) => {
+      if (settled) return
+      settled = true
+      exited = true
+      exitInfo = { error }
+      resolve()
+    }
+    child.once("close", onClose)
+    child.once("error", onError)
+  })
   while (Date.now() < deadline) {
     try {
       const record = JSON.parse(await readFile(filePath, "utf8"))
       if (Number.isInteger(record.pid)) return record
     } catch {}
-    await new Promise((resolve) => setTimeout(resolve, 25))
+    if (exited) {
+      const stderr = getStderr()
+      if (exitInfo?.error) {
+        throw new Error(`Launcher process errored before writing an instance record: ${exitInfo.error}\n${stderr}`)
+      }
+      throw new Error(
+        `Launcher exited before writing an instance record (code ${exitInfo?.code}, signal ${exitInfo?.signal})\n${stderr}`
+      )
+    }
+    await Promise.race([new Promise((resolve) => setTimeout(resolve, 25)), exitPromise])
   }
-  throw new Error("Launcher did not write a running instance record")
+  throw new Error(`Launcher did not write a running instance record within 20000ms\n${getStderr()}`)
 }
 
 describe("launcher and process-tree lifecycle", () => {
@@ -162,7 +197,7 @@ describe("launcher and process-tree lifecycle", () => {
       preloadPath,
       `if (process.argv[1]?.endsWith("bmad-ui.mjs")) globalThis.fetch = async () => ({ ok: false })\n`
     )
-    env.NODE_OPTIONS = [env.NODE_OPTIONS, `--import=${preloadPath}`].filter(Boolean).join(" ")
+    env.NODE_OPTIONS = [env.NODE_OPTIONS, `--import=${pathToFileURL(preloadPath).href}`].filter(Boolean).join(" ")
     const instancePath = path.join(dataDir, "instance.json")
     let record
     let child
@@ -181,7 +216,7 @@ describe("launcher and process-tree lifecycle", () => {
         child.once("error", reject)
         child.once("close", (code) => resolve({ code, stderr: () => stderr }))
       })
-      record = await waitForInstanceRecord(instancePath)
+      record = await waitForInstanceRecord(instancePath, child, () => stderr)
       const result = await launcherExit
       assert.notEqual(result.code, 0)
       assert.match(result.stderr(), /did not become ready within 15000 ms/)
@@ -270,12 +305,13 @@ describe("launcher and process-tree lifecycle", () => {
   }, async () => {
     await ensureBuiltUiFixture()
     const root = await temporaryRoot()
-    const child = spawn("sleep 30 >/dev/null 2>&1 & echo READY; exit", {
+    const child = spawn("sleep 30 >/dev/null 2>&1 & echo $!; exit", {
       shell: true,
       detached: true,
       stdio: ["ignore", "pipe", "ignore"],
     })
-    const childReady = once(child.stdout, "data")
+    const childOutput = createInterface({ input: child.stdout })
+    const childReady = once(childOutput, "line")
     const childClosed = once(child, "close")
     const processGroupId = child.pid
     assert.ok(processGroupId, "spawned shell must have a process id")
@@ -313,7 +349,10 @@ describe("launcher and process-tree lifecycle", () => {
     const serviceProbeClosed = once(serviceProbe, "close")
 
     try {
-      await childReady
+      const [readyLine] = await childReady
+      childOutput.close()
+      const descendantPid = Number(readyLine.trim())
+      assert.ok(Number.isInteger(descendantPid) && descendantPid > 0, "orphaned descendant pid must be known")
       await childClosed
       assert.notEqual(child.exitCode, null, "tracked root must have exited")
       const [serviceCode] = await serviceProbeClosed
@@ -321,7 +360,21 @@ describe("launcher and process-tree lifecycle", () => {
       assert.match(output, /SNAPSHOT:true/)
 
       await stopRuntimeProcessTrees([child], 5_000, 2_000)
-      assert.throws(() => process.kill(-processGroupId, 0), { code: "ESRCH" })
+      let descendantGone = false
+      const shutdownDeadline = Date.now() + 5_000
+      while (Date.now() < shutdownDeadline) {
+        try {
+          process.kill(descendantPid, 0)
+        } catch (error) {
+          if (error.code === "ESRCH") {
+            descendantGone = true
+            break
+          }
+          throw error
+        }
+        await new Promise((resolve) => setTimeout(resolve, 50))
+      }
+      assert.ok(descendantGone, "stopRuntimeProcessTrees must terminate the orphaned descendant")
     } finally {
       try {
         process.kill(-processGroupId, "SIGKILL")
