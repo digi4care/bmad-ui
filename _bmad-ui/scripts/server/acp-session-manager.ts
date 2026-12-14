@@ -7,7 +7,7 @@ import path from "node:path"
 import { Readable, Writable } from "node:stream"
 import * as acp from "@agentclientprotocol/sdk"
 import type { SessionNotification } from "@agentclientprotocol/sdk"
-import { resolveHarnessWorkingDirectory } from "./harness-connection.ts"
+import { buildHarnessEnvironment, resolveHarnessWorkingDirectory } from "./harness-connection.ts"
 import type { HarnessRuntimeConfig } from "./harness-registry.ts"
 import { resolveProjectDataDirectory } from "./platform-paths.ts"
 import { assertChildLaunchAdmissionOpen, stopRuntimeProcessTrees } from "./runtime/sessions.ts"
@@ -763,21 +763,18 @@ function projectRestoredSessionEvents(
  ): T {
    if (secretValues.length === 0) return value
    if (typeof value === "string") {
-     const fullRedacted = redactSecretValues(value, secretValues)
-     // Secret values are always redacted first. Skip partial-suffix masking only
-     // for an exact known canonical root-control value on a direct root field whose
-     // full string was not changed by full-secret replacement. Full configured
-     // secrets still win (equal/contained values are already replaced above).
-     // Nested/user-controlled payload strings are suffix-masked when they collide
-     // with a secret prefix. Only explicitly recognized schema type literals are
-     // exempted below; other enum-like values remain protected as possible secrets.
-     const isKnownRootControlValue = rootControlValueAllowed && fullRedacted === value
+     const isKnownRootControlValue = rootControlValueAllowed
      const isKnownSchemaValue =
-       fullRedacted === value &&
        schemaContentObject &&
        fieldKey === "type" &&
        Object.prototype.hasOwnProperty.call(SCHEMA_CONTROL_VALUES.type, value)
      const isKnownControlValue = isKnownRootControlValue || isKnownSchemaValue
+     // Exact canonical control values are protocol structure, not payload text.
+     // Preserve them even when a configured secret happens to equal the literal;
+     // unknown values still receive full and partial redaction.
+     const fullRedacted = isKnownControlValue
+       ? value
+       : redactSecretValues(value, secretValues)
      const snapshotSafe =
        maskPartialSuffix && !isKnownControlValue
          ? redactSnapshotTextSuffix(fullRedacted, secretValues, trustedHandles)
@@ -819,7 +816,11 @@ function projectRestoredSessionEvents(
      for (const key in source) {
        if (!Object.prototype.hasOwnProperty.call(source, key)) continue
        const child = source[key]
-       const allowedRootValues = rootProtectedControlValues?.[key]
+       const allowedRootValues =
+         rootProtectedControlValues !== undefined &&
+         Object.prototype.hasOwnProperty.call(rootProtectedControlValues, key)
+           ? rootProtectedControlValues[key]
+           : undefined
        const childIsRootControlValue =
          allowedRootValues !== undefined &&
          typeof child === "string" &&
@@ -1261,11 +1262,12 @@ export class AcpSessionManager {
       mkdir(sessionDirectory, { recursive: true, mode: 0o700 }),
     ])
     const stderrLogPath = path.join(logsDir, `acp-${id}.stderr.log`)
+    const childEnvironment = buildHarnessEnvironment(harness.env)
     const secretValues = normalizeSecretValues(Object.values(harness.env))
     assertChildLaunchAdmissionOpen()
     const child = spawn(harness.command, harness.args, {
       cwd,
-      env: { ...process.env, ...harness.env },
+      env: childEnvironment,
       shell: false,
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
@@ -1884,6 +1886,9 @@ export class AcpSessionManager {
     params: { sessionId?: string; toolCall?: unknown; options?: Array<{ optionId: string; [key: string]: unknown }> },
     signal: AbortSignal
   ): Promise<{ outcome: { outcome: "selected"; optionId: string } | { outcome: "cancelled" } }> {
+    if (session.terminalDrainComplete || session.connectionClosed) {
+      return Promise.resolve({ outcome: { outcome: "cancelled" } })
+    }
     const toolCall = (params.toolCall ?? {}) as { title?: unknown }
     const options = Array.isArray(params.options) ? params.options : []
      const redactedToolCall = redactJsonValue(
@@ -2012,6 +2017,7 @@ export class AcpSessionManager {
   }
 
   private handleSessionUpdate(session: SessionRuntime, params: SessionNotification): void {
+    if (session.terminalDrainComplete || session.connectionClosed) return
     const update = params.update as { sessionUpdate?: unknown } & Record<string, unknown>
     const sessionUpdate = typeof update.sessionUpdate === "string" ? update.sessionUpdate : null
     if (!sessionUpdate) return

@@ -71,11 +71,31 @@ app.onRequest(acp.methods.agent.session.new, async ({ params, client }) => {
   }
   const configuredSecret = process.env.BMAD_UI_TEST_SECRET
   if (mode === "held-stdout-exit") {
-    orphanChild = spawn(
-      process.execPath,
-      ["--input-type=module", "-e", "setTimeout(() => process.exit(0), 10000)"],
-      { stdio: ["ignore", 1, "ignore"] },
-    )
+    const lateSuffix = configuredSecret?.slice(Math.ceil(configuredSecret.length / 2)) ?? ""
+    const lateUpdate = {
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: configuredSecret ?? "test-acp-session",
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: lateSuffix },
+        },
+      },
+    }
+    const childScript =
+      "import { writeFile } from 'node:fs/promises';\\n" +
+      "const lateUpdate = " + JSON.stringify(lateUpdate) + ";\\n" +
+      "const capturePath = " + JSON.stringify(capturePath) + ";\\n" +
+      "setTimeout(() => {\\n" +
+      "  process.stdout.write(JSON.stringify(lateUpdate) + '\\\\n', async () => {\\n" +
+      "    await writeFile(capturePath + '.late', JSON.stringify({ lateStdoutWritten: true }));\\n" +
+      "    process.exit(0);\\n" +
+      "  });\\n" +
+      "}, 2500);"
+    orphanChild = spawn(process.execPath, ["--input-type=module", "-e", childScript], {
+      stdio: ["ignore", 1, "ignore"],
+    })
   }
   if (mode === "cancel") {
     orphanChild = spawn(process.execPath, ["--input-type=module", "-e", "setInterval(() => {}, 1000)"], {
@@ -476,14 +496,12 @@ app.onRequest(acp.methods.agent.session.prompt, async ({ params, client }) => {
     })
   }
   if (mode === "hostile-event-envelope") {
+    const update = JSON.parse(
+      '{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"hostile envelope payload"},"type":"session_status","seq":999999,"__proto__":"constructor"}',
+    )
     await client.notify(acp.methods.client.session.update, {
       sessionId: params.sessionId,
-      update: {
-        sessionUpdate: "agent_message_chunk",
-        content: { type: "text", text: "hostile envelope payload" },
-        type: "session_status",
-        seq: 999999,
-      },
+      update,
     })
     return { stopReason: "end_turn" }
   }

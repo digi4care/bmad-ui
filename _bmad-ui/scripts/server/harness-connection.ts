@@ -12,6 +12,27 @@ export const runningHarnessChecks = new Set<ChildProcess>()
 const DEFAULT_INITIALIZE_TIMEOUT_MS = 15_000
 const CHILD_STOP_TIMEOUT_MS = 1_000
 const CHILD_EXIT_CLASSIFICATION_GRACE_MS = 250
+const SENSITIVE_ENVIRONMENT_KEY =
+  /(?:^|_)(?:API_?KEY|ACCESS_?KEY|PRIVATE_?KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIALS?|AUTHORIZATION)(?:_|$)/i
+const CONNECTION_ENVIRONMENT_KEY =
+  /(?:^|_)(?:DATABASE|DB|REDIS|MONGO(?:DB)?|POSTGRES(?:QL)?|MYSQL|MARIADB|SMTP|AMQP|SENTRY)(?:_[A-Z0-9]+)*(?:_URL|_URI|_DSN)$/i
+
+// Ambient credentials stay in the app process; explicitly configure them for a harness that needs them.
+export function buildHarnessEnvironment(
+  harnessEnv: Readonly<Record<string, string>>,
+): NodeJS.ProcessEnv {
+  const environment = { ...process.env }
+  for (const name of Object.keys(environment)) {
+    if (
+      Object.prototype.hasOwnProperty.call(harnessEnv, name) ||
+      (!SENSITIVE_ENVIRONMENT_KEY.test(name) && !CONNECTION_ENVIRONMENT_KEY.test(name))
+    ) {
+      continue
+    }
+    delete environment[name]
+  }
+  return { ...environment, ...harnessEnv }
+}
 
 export type HarnessCheckResult =
   | { ok: true; protocolVersion: number; durationMs: number }
@@ -87,7 +108,7 @@ export async function checkHarnessConnection(
   try {
     child = spawn(harness.command, harness.args, {
       cwd,
-      env: { ...process.env, ...harness.env },
+      env: buildHarnessEnvironment(harness.env),
       shell: false,
       stdio: ["pipe", "pipe", "ignore"],
       windowsHide: true,

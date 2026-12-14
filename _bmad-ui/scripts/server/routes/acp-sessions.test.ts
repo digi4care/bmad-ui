@@ -175,6 +175,7 @@ type FakeAgentCapture = {
   trailingPartialStderrWritten?: boolean
   lateStderrChildStarted?: boolean
   lateStderrChildPid?: number
+  lateStdoutWritten?: boolean
   orphanPid?: number
 }
 function delay(milliseconds: number): Promise<void> {
@@ -269,7 +270,10 @@ async function readFilesRecursively(directory: string): Promise<string[]> {
 
 
   it("keeps public type and seq server-controlled under hostile update fields", async () => {
-    const fixture = await createFixture("hostile-event-envelope")
+    const secret = "constructor-secret-value-ABC123"
+    const fixture = await createFixture("hostile-event-envelope", undefined, undefined, {
+      BMAD_UI_TEST_SECRET: secret,
+    })
     const sessionId = await startSession(fixture.origin, fixture.harness.id)
     const sessionUrl = `${fixture.origin}/api/acp/sessions/${encodeURIComponent(sessionId)}`
     const eventsResponse = await fetch(`${sessionUrl}/events`)
@@ -296,6 +300,7 @@ async function readFilesRecursively(directory: string): Promise<string[]> {
       expect(chunk).toBeDefined()
       expect(chunk!.type).toBe("agent_message_chunk")
       expect(chunk!.seq).not.toBe(999999)
+      expect(JSON.stringify(chunk)).not.toContain("constructor")
       for (const event of streamed) {
         expect(typeof event.seq).toBe("number")
         expect(event.seq).toBeLessThan(999999)
@@ -3609,6 +3614,84 @@ describe("ACP session API", () => {
     }
   }, 10_000)
 
+  it("preserves schema type literals when a configured secret equals the literal", async () => {
+    const fixture = await createFixture("stream", undefined, undefined, {
+      BMAD_UI_TEST_SECRET: "text",
+    })
+    const sessionId = await startSession(fixture.origin, fixture.harness.id)
+    const sessionUrl = `${fixture.origin}/api/acp/sessions/${encodeURIComponent(sessionId)}`
+    const eventsResponse = await fetch(`${sessionUrl}/events`)
+    const reader = eventsResponse.body?.getReader()
+    try {
+      if (!reader) throw new Error("ACP event stream did not have a response body")
+      const nextEvent = createEventReader(reader)
+      await nextEventWithin(nextEvent)
+      const promptResponse = await fetch(`${sessionUrl}/prompt`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message: "Say hello" }),
+      })
+      expect(promptResponse.status).toBe(202)
+      let messageChunk: { content?: { type?: string } } | undefined
+      while (messageChunk === undefined) {
+        const event = await nextEventWithin(nextEvent)
+        if (event.type === "agent_message_chunk") messageChunk = event
+      }
+      expect(messageChunk.content?.type).toBe("text")
+    } finally {
+      await reader?.cancel().catch(() => undefined)
+    }
+  }, 10_000)
+
+  it("does not pass inherited credential variables to ACP agents", async () => {
+    const variable = "BMAD_UI_TEST_SECRET"
+    const previousValue = process.env[variable]
+    const secret = "inherited-secret-value-XYZ789"
+    process.env[variable] = secret
+    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
+    try {
+      const fixture = await createFixture("stream")
+      const sessionId = await startSession(fixture.origin, fixture.harness.id)
+      const sessionUrl = `${fixture.origin}/api/acp/sessions/${encodeURIComponent(sessionId)}`
+      const snapshotResponse = await fetch(sessionUrl)
+      expect(snapshotResponse.status).toBe(200)
+      const snapshot = (await snapshotResponse.json()) as {
+        session: { agentSessionId: string | null }
+      }
+      expect(snapshot.session.agentSessionId).toBe("test-acp-session")
+      const eventsResponse = await fetch(`${sessionUrl}/events`)
+      reader = eventsResponse.body?.getReader()
+      if (!reader) throw new Error("ACP event stream did not have a response body")
+      const nextEvent = createEventReader(reader)
+      await nextEventWithin(nextEvent)
+      const promptResponse = await fetch(`${sessionUrl}/prompt`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message: "Say hello" }),
+      })
+      expect(promptResponse.status).toBe(202)
+      const streamed: Array<{ type: string; [key: string]: unknown }> = []
+      let promptCompleted = false
+      while (!promptCompleted) {
+        const event = await nextEventWithin(nextEvent)
+        streamed.push(event)
+        if (event.type === "prompt_completed") promptCompleted = true
+      }
+      expect(JSON.stringify(streamed)).not.toContain(secret)
+      const files = await readFilesRecursively(
+        resolveProjectDataDirectory(fixture.projectRoot),
+      )
+      expect(files.join("\\n")).not.toContain(secret)
+    } finally {
+      await reader?.cancel().catch(() => undefined)
+      if (previousValue === undefined) {
+        delete process.env[variable]
+      } else {
+        process.env[variable] = previousValue
+      }
+    }
+  }, 10_000)
+
   it("preserves a schema enum token when it is a prefix of a configured secret", async () => {
     const secret = "text-secret-value-ABC123"
     const benignText = "text is an ordinary word"
@@ -4420,10 +4503,15 @@ describe("ACP session API", () => {
         content: { type: "text", text: "[REDACTED]" },
       })
       expect(JSON.stringify([terminalEvent, liveTail])).not.toContain(firstHalf)
+      expect(JSON.stringify([terminalEvent, liveTail])).not.toContain(secret.slice(firstHalf.length))
       await expect(nextEventWithin(nextEvent)).rejects.toThrow(
         "ACP event stream ended before the expected event arrived",
       )
 
+      await waitForCapture(
+        `${fixture.capturePath}.late`,
+        (capture) => capture.lateStdoutWritten === true,
+      )
       const replayResponse = await fetch(`${sessionUrl}/events`)
       expect(replayResponse.status).toBe(200)
       const replayReader = replayResponse.body?.getReader()
@@ -4448,6 +4536,7 @@ describe("ACP session API", () => {
         })
       )
       expect(JSON.stringify(replayed)).not.toContain(firstHalf)
+      expect(JSON.stringify(replayed)).not.toContain(secret.slice(firstHalf.length))
     } finally {
       await reader?.cancel().catch(() => undefined)
       if (orphanPid !== undefined) {
