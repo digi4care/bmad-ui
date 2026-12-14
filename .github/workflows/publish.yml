@@ -8,9 +8,38 @@ permissions:
   contents: read
 
 jobs:
+  build-windows-job-runner:
+    runs-on: windows-latest
+    name: Build Windows job-runner (x64)
+    if: github.event.release.prerelease == false
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup MSVC
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+        with:
+          arch: amd64
+
+      - name: Build Windows job-runner helper (x64)
+        shell: cmd
+        working-directory: _bmad-ui/native/windows-job-runner
+        run: build-x64.cmd
+
+      - name: Upload Windows job-runner helper
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: bmad-ui-job-runner-x64
+          path: _bmad-ui/native/windows-job-runner/bin/bmad-ui-job-runner-x64.exe
+          if-no-files-found: error
+          retention-days: 1
+
   publish:
     runs-on: ubuntu-latest
     name: Publish
+    needs: build-windows-job-runner
     if: github.event.release.prerelease == false
 
     steps:
@@ -23,6 +52,12 @@ jobs:
           node-version: '20'
           registry-url: 'https://registry.npmjs.org'
 
+      - name: Download Windows job-runner helper
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: bmad-ui-job-runner-x64
+          path: _bmad-ui/native/windows-job-runner/bin
+
       - name: Verify release tag matches package version
         run: |
           TAG_VERSION="${GITHUB_REF_NAME#v}"
@@ -33,6 +68,11 @@ jobs:
             echo "::error::Release tag '${GITHUB_REF_NAME}' does not match package.json version '${PKG_VERSION}'. Bump the version via a pull request to main, then create the release."
             exit 1
           fi
+
+      - name: Verify Windows job-runner helper is packaged
+        run: |
+          test -f _bmad-ui/native/windows-job-runner/bin/bmad-ui-job-runner-x64.exe
+          npm pack --dry-run --json | node -e "const fs=require('fs'); const d=JSON.parse(fs.readFileSync(0,'utf8')); const files=(d[0]?.files||[]).map(f=>f.path); if(!files.includes('_bmad-ui/native/windows-job-runner/bin/bmad-ui-job-runner-x64.exe')) { console.error('Missing packaged helper:', files.filter(f=>f.includes('job-runner'))); process.exit(1); } console.log('Packaged helper present:', files.filter(f=>f.includes('job-runner')).join(', '));"
 
       - name: Publish
         env:
@@ -50,3 +90,4 @@ jobs:
           echo "| Tag | \`${{ github.ref_name }}\` |" >> $GITHUB_STEP_SUMMARY
           echo "| Version | $VERSION |" >> $GITHUB_STEP_SUMMARY
           echo "| Commit | \`${{ github.sha }}\` |" >> $GITHUB_STEP_SUMMARY
+          echo "| Windows job-runner helper | built on windows-latest (MSVC x64), packaged from artifact |" >> $GITHUB_STEP_SUMMARY

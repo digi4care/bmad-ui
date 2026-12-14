@@ -1,4 +1,5 @@
-import { type ChildProcess, spawn } from "node:child_process"
+import { spawn, type ChildProcess } from "node:child_process"
+import { spawnManagedChild } from "./windows-job-runner.ts"
 import { existsSync, statSync } from "node:fs"
 import { writeFile } from "node:fs/promises"
 import path from "node:path"
@@ -51,7 +52,7 @@ export function setBuildMode(value: boolean): void {
   buildMode = value
 }
 
-export let runningProcess: ReturnType<typeof spawn> | null = null
+export let runningProcess: ChildProcess | null = null
 export const runningSessionProcesses = new Map<string, ChildProcess>()
 export let runningProcessCanAcceptInput = false
 export let runningProcessKind: "orchestrator" | "stage" | null = null
@@ -67,7 +68,7 @@ export function incrementSessionIdCounter(): number {
   return sessionIdCounter
 }
 
-export function setRunningProcess(p: ReturnType<typeof spawn> | null): void {
+export function setRunningProcess(p: ChildProcess | null): void {
   runningProcess = p
 }
 
@@ -125,6 +126,22 @@ export async function stopWindowsProcessTree(
   waitForGracePeriod: (milliseconds: number) => Promise<void> = delay,
   terminateTree: (pid: number, timeoutMs: number) => Promise<void> = runTaskkillTree
 ): Promise<void> {
+  const maybe = child as ChildProcess & {
+    forceReleaseJob?: (timeoutMs: number) => Promise<void>
+  }
+  if (typeof maybe.forceReleaseJob === "function") {
+    // Preserve grace window: wait first (no immediate descendant kill), then
+    // terminate the target process and release the Job/holder. Releasing the
+    // owned job handle closes KILL_ON_JOB_CLOSE descendants. No raw PID taskkill.
+    await waitForGracePeriod(gracefulTimeoutMs)
+    try {
+      child.kill()
+    } catch {
+      // ignore
+    }
+    await maybe.forceReleaseJob(forceTimeoutMs)
+    return
+  }
   await waitForGracePeriod(gracefulTimeoutMs)
   if (child.pid) await terminateTree(child.pid, forceTimeoutMs)
 }
@@ -404,11 +421,12 @@ export async function startRuntimeSession(
   }
 
   launchGate.assertOpen()
-  const stageProcess = spawn(session.command, {
+  const stageProcess = spawnManagedChild(session.command, [], {
     cwd: projectRoot,
     detached: process.platform !== "win32",
     shell: true,
     env: process.env,
+    stdio: ["pipe", "pipe", "pipe"],
   })
 
   if (!runningProcess) {

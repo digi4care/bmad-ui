@@ -16,6 +16,11 @@ import {
   stopRuntimeProcessTrees,
   stopWindowsProcessTree,
 } from "./sessions.ts"
+import {
+  releaseAllWindowsJobHelpers,
+  snapshotWindowsJobHelpers,
+  spawnManagedChild,
+} from "./windows-job-runner.ts"
 
 const temporaryRoots = []
 const launcherPath = path.resolve(
@@ -425,8 +430,9 @@ describe("launcher and process-tree lifecycle", () => {
       "console.log('DESCENDANT:' + descendant.pid);",
       "setTimeout(() => process.exit(0), 100);",
     ].join("\n")
-    const root = spawn(process.execPath, ["-e", rootScript], {
+    const root = spawnManagedChild(process.execPath, ["-e", rootScript], {
       stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
     })
     assert.ok(root.pid, "tracked root must have a pid")
 
@@ -486,7 +492,9 @@ describe("launcher and process-tree lifecycle", () => {
       }
       assert.ok(descendantAlive, "descendant must remain alive after the tracked root exits")
 
-      await stopRuntimeProcessTrees([root], 1_000, 1_000)
+      const liveChildren = [...new Set([root, ...snapshotWindowsJobHelpers()])]
+      await stopRuntimeProcessTrees(liveChildren, 1_000, 1_000)
+      releaseAllWindowsJobHelpers()
       let descendantGone = false
       const shutdownDeadline = Date.now() + 5_000
       while (Date.now() < shutdownDeadline) {
@@ -505,6 +513,78 @@ describe("launcher and process-tree lifecycle", () => {
     } finally {
       await cleanup()
     }
+  })
+
+  it("releases a managed helper with no descendants after normal root exit", {
+    skip: process.platform !== "win32",
+  }, async () => {
+    const rootScript = [
+      "console.log('READY');",
+      "setTimeout(() => process.exit(0), 50);",
+    ].join("\n")
+    const beforeHolders = snapshotWindowsJobHelpers().length
+    const root = spawnManagedChild(process.execPath, ["-e", rootScript], {
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
+    })
+    assert.ok(root.pid, "managed root must have a pid")
+
+    let stdout = ""
+    root.stdout.setEncoding("utf8")
+    root.stdout.on("data", (chunk) => { stdout += chunk })
+
+    await once(root, "exit")
+    assert.notEqual(root.exitCode, null, "managed root must have exited")
+
+    // Wait, with a bounded deadline, until this specific wrapper releases
+    // itself instead of assuming a fixed 100 ms settle window.
+    const releaseDeadline = Date.now() + 5_000
+    while (snapshotWindowsJobHelpers().includes(root) && Date.now() < releaseDeadline) {
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    }
+
+    const afterHolders = snapshotWindowsJobHelpers().length
+    assert.ok(
+      !snapshotWindowsJobHelpers().includes(root),
+      "helper must release itself after normal root exit with no descendants"
+    )
+    assert.ok(
+      afterHolders <= beforeHolders,
+      "helper count must not grow after normal root exit with no descendants"
+    )
+
+    const liveChildren = [...new Set([root, ...snapshotWindowsJobHelpers()])]
+    await stopRuntimeProcessTrees(liveChildren, 1_000, 1_000)
+    releaseAllWindowsJobHelpers()
+  })
+
+  it("preserves argv spaces and custom environment through the managed wrapper", {
+    skip: process.platform !== "win32",
+  }, async () => {
+    const token = "value with spaces and $pecial"
+    const rootScript = [
+      "console.log('ARGV:' + JSON.stringify(process.argv.slice(1)));",
+      "console.log('ENV:' + process.env.BMAD_TEST_TOKEN);",
+      "setTimeout(() => process.exit(0), 50);",
+    ].join("\n")
+    const root = spawnManagedChild(process.execPath, ["-e", rootScript, "arg one", "arg two"], {
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
+      env: { ...process.env, BMAD_TEST_TOKEN: token },
+    })
+    assert.ok(root.pid, "managed root must have a pid")
+
+    let stdout = ""
+    root.stdout.setEncoding("utf8")
+    root.stdout.on("data", (chunk) => { stdout += chunk })
+
+    await once(root, "exit")
+    assert.match(stdout, /ARGV:\["arg one","arg two"\]/, "argv with spaces must survive the helper")
+    assert.ok(stdout.includes("ENV:" + token), "custom env must survive the helper")
+
+    const liveChildren = [...new Set([root, ...snapshotWindowsJobHelpers()])]
+    await stopRuntimeProcessTrees(liveChildren, 1_000, 1_000)
+    releaseAllWindowsJobHelpers()
   })
 
 })

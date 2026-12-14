@@ -112,6 +112,18 @@ jobs:
         run: pnpm install --frozen-lockfile
         working-directory: _bmad-ui
 
+      - name: Setup MSVC (Windows helper build)
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+        with:
+          arch: amd64
+
+      - name: Build Windows job-runner helper (x64)
+        if: runner.os == 'Windows'
+        shell: cmd
+        working-directory: _bmad-ui/native/windows-job-runner
+        run: build-x64.cmd
+
       - name: Focused cross-platform runtime tests
         working-directory: _bmad-ui
         shell: bash
