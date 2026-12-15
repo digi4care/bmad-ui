@@ -375,7 +375,7 @@ export function AgentSessionsSection(props: {
   useEffect(() => {
     setPage((current) => {
       const maxPage = Math.max(0, totalPages - 1)
-      return current > maxPage ? maxPage : current
+      return Math.min(current, maxPage)
     })
   }, [totalPages])
 
