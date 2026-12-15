@@ -16,6 +16,8 @@ import {
   runningProcess,
   runningSessionProcesses,
   stopRuntimeProcessTrees,
+  snapshotWindowsJobHelpers,
+  releaseAllWindowsJobHelpers,
 } from "./runtime/index.ts"
 import { ServiceSecurity } from "./service-security.ts"
 
@@ -215,10 +217,12 @@ async function shutdown() {
   const liveChildren = snapshotShutdownChildren(
     runningSessionProcesses.values(),
     runningProcess,
-    runningHarnessChecks
+    runningHarnessChecks,
+    snapshotWindowsJobHelpers()
   )
 
   await stopRuntimeProcessTrees(liveChildren, CHILD_STOP_TIMEOUT_MS, CHILD_FORCE_STOP_TIMEOUT_MS)
+  releaseAllWindowsJobHelpers()
 
   server.close(() => process.exit(0))
   server.closeIdleConnections()
@@ -228,11 +232,13 @@ async function shutdown() {
 export function snapshotShutdownChildren(
   sessionChildren: Iterable<ChildProcess>,
   processChild: ChildProcess | null,
-  harnessChildren: Iterable<ChildProcess>
+  harnessChildren: Iterable<ChildProcess>,
+  windowsJobHelpers: Iterable<ChildProcess> = []
 ): ChildProcess[] {
   const children = new Set(sessionChildren)
   if (processChild) children.add(processChild)
   for (const child of harnessChildren) children.add(child)
+  for (const child of windowsJobHelpers) children.add(child)
   return [...children]
 }
 

@@ -5,6 +5,7 @@ import { runningAcpWorkflowSessions } from "../acp-workflow-bridge.ts"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { getActiveProjectRoot, setActiveProjectRoot } from "../project-context.ts"
 import { withProjectTransition } from "../project-registry.ts"
+import { upsertAnalyticsSession } from "../analytics/index.ts"
 import { handleSessionRoutes } from "./sessions.ts"
 import type { HarnessRegistryPort } from "./harnesses.ts"
 
@@ -12,6 +13,7 @@ const gates = vi.hoisted(() => ({
   analyticsReadRoots: [] as string[],
   analyticsUpdateRoots: [] as string[],
   acpStartCalls: [] as Array<{ harnessId: string; projectRoot: string }>,
+  acpCancelCalls: [] as string[],
 }))
 vi.mock("../acp-session-manager.ts", () => ({
   acpSessionManager: {
@@ -21,6 +23,9 @@ vi.mock("../acp-session-manager.ts", () => ({
     }),
     get: vi.fn(() => ({ configOptions: [] })),
     enqueuePrompt: vi.fn(),
+    cancel: vi.fn((sessionId: string) => {
+      gates.acpCancelCalls.push(getActiveProjectRoot() ?? "")
+    }),
   },
 }))
 
@@ -40,6 +45,7 @@ vi.mock("../analytics/index.ts", () => ({
     exitCode: null,
     error: null,
     userMessages: [],
+    acpSessionId: "acp-session-1",
   }),
   readAnalyticsStore: vi.fn(async () => {
     const root = getActiveProjectRoot() ?? ""
@@ -66,6 +72,7 @@ afterEach(() => {
   gates.analyticsReadRoots.length = 0
   gates.analyticsUpdateRoots.length = 0
   gates.acpStartCalls.length = 0
+  gates.acpCancelCalls.length = 0
 })
 
 function response() {
@@ -198,5 +205,52 @@ describe("session project transition coordination", () => {
     expect(abortResponse.statusCode).toBe(200)
     expect(gates.analyticsReadRoots).toEqual([projectB])
     expect(gates.analyticsUpdateRoots).toEqual([projectB])
+  })
+  it("does not let a project transition overtake an in-flight abort", async () => {
+    const projectA = "/projects/alpha"
+    const projectB = "/projects/beta"
+    setActiveProjectRoot(projectA)
+
+    const abortPersistenceStarted = Promise.withResolvers<void>()
+    const releaseAbortPersistence = Promise.withResolvers<void>()
+    vi.mocked(upsertAnalyticsSession).mockImplementationOnce(async () => {
+      abortPersistenceStarted.resolve()
+      await releaseAbortPersistence.promise
+      gates.analyticsUpdateRoots.push(getActiveProjectRoot() ?? "")
+    })
+
+    const abortResponse = response()
+    const abort = handleSessionRoutes(
+      new URL("http://localhost/api/session/session-1/abort"),
+      postRequest(),
+      abortResponse.res
+    )
+
+    await abortPersistenceStarted.promise
+
+    expect(gates.acpCancelCalls).toEqual([projectA])
+    expect(gates.analyticsReadRoots).toEqual([projectA])
+
+    const transition = withProjectTransition(async () => {
+      setActiveProjectRoot(projectB)
+    })
+    let transitionSettled = false
+    void transition.then(() => {
+      transitionSettled = true
+    })
+    await Promise.resolve()
+
+    expect(transitionSettled).toBe(false)
+    expect(getActiveProjectRoot()).toBe(projectA)
+
+    releaseAbortPersistence.resolve()
+    await abort
+    await transition
+
+    expect(abortResponse.statusCode).toBe(200)
+    expect(gates.analyticsReadRoots).toEqual([projectA])
+    expect(gates.acpCancelCalls).toEqual([projectA])
+    expect(gates.analyticsUpdateRoots).toEqual([projectA])
+    expect(getActiveProjectRoot()).toBe(projectB)
   })
 })

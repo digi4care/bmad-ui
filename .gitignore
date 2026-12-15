@@ -27,3 +27,6 @@ runtime-state.json
 crash.log
 override.tf
 override.tf.json
+
+# Built native helper binary (reproduced by CI from source)
+/_bmad-ui/native/windows-job-runner/bin/

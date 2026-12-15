@@ -1,4 +1,5 @@
-import { type ChildProcess, spawn } from "node:child_process"
+import type { ChildProcess } from "node:child_process"
+import { spawnManagedChild } from "./runtime/windows-job-runner.ts"
 import { realpath, stat } from "node:fs/promises"
 import path from "node:path"
 import { Readable, Writable } from "node:stream"
@@ -106,7 +107,7 @@ export async function checkHarnessConnection(
   assertChildLaunchAdmissionOpen()
   let child: ChildProcess
   try {
-    child = spawn(harness.command, harness.args, {
+    child = spawnManagedChild(harness.command, harness.args, {
       cwd,
       env: buildHarnessEnvironment(harness.env),
       shell: false,

@@ -1,4 +1,5 @@
-import { type ChildProcess, spawn } from "node:child_process"
+import type { ChildProcess } from "node:child_process"
+import { spawnManagedChild } from "./runtime/windows-job-runner.ts"
 import { randomUUID } from "node:crypto"
 import { createWriteStream } from "node:fs"
 import { appendFile, mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises"
@@ -1265,7 +1266,7 @@ export class AcpSessionManager {
     const childEnvironment = buildHarnessEnvironment(harness.env)
     const secretValues = normalizeSecretValues(Object.values(harness.env))
     assertChildLaunchAdmissionOpen()
-    const child = spawn(harness.command, harness.args, {
+    const child = spawnManagedChild(harness.command, harness.args, {
       cwd,
       env: childEnvironment,
       shell: false,
