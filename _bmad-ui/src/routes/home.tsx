@@ -7,7 +7,7 @@ import { apiUrl, IS_LOCAL_MODE } from "../lib/mode"
 import { ActiveSprintSummary } from "../lib/sprint-summary"
 import type { AnalyticsResponse, OverviewResponse } from "../types"
 import { rootRoute } from "./__root"
-import { formatNumber, formatUsd } from "./analytics-utils"
+import { formatNumber, formatUsd } from "./analytics-format"
 
 type LinkItem = { title: string; subtitle: string; url: string; icon: string }
 type NoteItem = { id: string; text: string; color: string; createdAt: string }
