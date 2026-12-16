@@ -187,6 +187,45 @@ body {
   flex: 1;
 }
 
+/* ── Analytics sub-nav ─────────────────────────────────────────────── */
+
+.sub-nav {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0 0 0.75rem;
+  margin-bottom: 0.75rem;
+  border-bottom: 1px solid var(--panel-border);
+}
+
+.sub-nav-tab {
+  padding: 0.45rem 0.75rem;
+  font-size: 0.85rem;
+  font-weight: 500;
+  color: var(--muted);
+  text-decoration: none;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  transition:
+    background 140ms ease,
+    color 140ms ease,
+    border-color 140ms ease;
+}
+
+.sub-nav-tab:hover {
+  color: var(--text);
+  background: rgba(46, 196, 182, 0.06);
+  text-decoration: none;
+}
+
+.sub-nav-tab.active {
+  color: var(--highlight);
+  font-weight: 700;
+  border-bottom-color: var(--highlight);
+  background: rgba(46, 196, 182, 0.08);
+}
+
 /* ── Sidebar Production Disclaimer ─────────────────────────────────── */
 
 .sidebar-disclaimer {
