@@ -113,6 +113,7 @@ export default defineConfig(({ mode }) => ({
 
           let pathname: string
           try {
+            // Vite serveRawFsMiddleware and sirv both decode /@fs paths with decodeURI.
             pathname = decodeURI(new URL(rawUrl, "http://example.com").pathname)
           } catch {
             return next()
@@ -132,13 +133,12 @@ export default defineConfig(({ mode }) => ({
           if (!fsConfig.strict) return next()
 
           const allows = fsConfig.allow
-          const isInsideAllowed = (filePath: string): boolean =>
-            allows.some((root) => {
-              const rel = path.relative(root, filePath)
-              return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel))
-            })
+          const isInsideRoot = (filePath: string, root: string): boolean => {
+            const rel = path.relative(root, filePath)
+            return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel))
+          }
 
-          if (!isInsideAllowed(candidate)) return next()
+          if (!allows.some((root) => isInsideRoot(candidate, root))) return next()
 
           let real: string
           try {
@@ -147,7 +147,18 @@ export default defineConfig(({ mode }) => ({
             return next()
           }
 
-          if (isInsideAllowed(real)) return next()
+          if (
+            allows.some((root) => isInsideRoot(real, root)) ||
+            allows.some((root) => {
+              try {
+                return isInsideRoot(real, realpathSync(root))
+              } catch {
+                return isInsideRoot(real, root)
+              }
+            })
+          ) {
+            return next()
+          }
 
           res.statusCode = 403
           res.setHeader("Content-Type", "text/plain")
@@ -190,20 +201,7 @@ export default defineConfig(({ mode }) => ({
           return isPathInsideRoot(outDirReal, real) ? "noescape" : "escape"
         }
 
-        server.middlewares.use((req, res, next) => {
-          const rawUrl = req.url
-          if (!rawUrl) return next()
-
-          const method = req.method?.toUpperCase()
-          if (method !== "GET" && method !== "HEAD") return next()
-
-          let pathname: string
-          try {
-            pathname = decodeURI(new URL(rawUrl, "http://example.com").pathname)
-          } catch {
-            return next()
-          }
-
+        const shouldDenyPreviewPath = (pathname: string): boolean => {
           const base = server.config.base || "/"
           let relativePath: string
           if (base === "/") {
@@ -216,7 +214,7 @@ export default defineConfig(({ mode }) => ({
             } else if (pathname.startsWith(prefix)) {
               relativePath = pathname.slice(prefix.length)
             } else {
-              return next()
+              return false
             }
           }
 
@@ -224,13 +222,21 @@ export default defineConfig(({ mode }) => ({
             ? path.resolve(outDir, relativePath)
             : path.resolve(outDir, "index.html")
 
-          if (!isPathInsideRoot(outDir, candidate)) return next()
+          if (!isPathInsideRoot(outDir, candidate)) return false
 
           const direct = isSymlinkEscape(candidate)
-          if (direct === "escape") {
-            deny(res)
-            return
+          if (direct === "escape") return true
+
+          // Vite htmlFallbackMiddleware rewrites any pathname not ending in ".html"
+          // or "/" to <path>.html when it exists, even when <path> is a directory
+          // or has another extension; check before the noescape early return.
+          if (relativePath && !pathname.endsWith("/") && !pathname.endsWith(".html")) {
+            const htmlCandidate = path.resolve(outDir, `${relativePath}.html`)
+            if (isPathInsideRoot(outDir, htmlCandidate) && isSymlinkEscape(htmlCandidate) === "escape") {
+              return true
+            }
           }
+
           if (direct === "noescape") {
             // Vite htmlFallbackMiddleware rewrites a trailing-slash directory request
             // to <dir>/index.html when that file exists; block a symlink escape first.
@@ -238,15 +244,13 @@ export default defineConfig(({ mode }) => ({
               const nestedIndexCandidate = path.resolve(candidate, "index.html")
               const nested = isSymlinkEscape(nestedIndexCandidate)
               if (nested === "escape") {
-                deny(res)
-                return
+                return true
               }
               if (nested === "missing") {
                 // No nested index: Vite SPA fallback may rewrite to outDir/index.html.
                 const rootIndexCandidate = path.resolve(outDir, "index.html")
                 if (rootIndexCandidate !== candidate && isSymlinkEscape(rootIndexCandidate) === "escape") {
-                  deny(res)
-                  return
+                  return true
                 }
               }
             } else {
@@ -262,22 +266,49 @@ export default defineConfig(({ mode }) => ({
               if (candidateIsDirectory) {
                 const rootIndexCandidate = path.resolve(outDir, "index.html")
                 if (rootIndexCandidate !== candidate && isSymlinkEscape(rootIndexCandidate) === "escape") {
-                  deny(res)
-                  return
+                  return true
                 }
               }
             }
-            return next()
+            return false
           }
 
           const indexCandidate = path.resolve(outDir, "index.html")
-          if (indexCandidate === candidate) return next()
-          if (isSymlinkEscape(indexCandidate) === "escape") {
+          if (indexCandidate === candidate) return false
+          return isSymlinkEscape(indexCandidate) === "escape"
+        }
+
+        server.middlewares.use((req, res, next) => {
+          const rawUrl = req.url
+          if (!rawUrl) return next()
+
+          // Mirror sirv/Vite cleanUrl path extraction rather than WHATWG URL
+          // authority parsing so network-path references like //a/b stay local.
+          const encodedPathname = rawUrl.replace(/[?#].*$/, "")
+          // Preview static assets are served by sirv via decodeURI, while Vite's
+          // htmlFallbackMiddleware decodes via decodeURIComponent; guard both.
+          // On malformed percent escapes sirv falls back to the raw path.
+          let decodedPathname = encodedPathname
+          try {
+            decodedPathname = decodeURI(encodedPathname)
+          } catch {
+            // Keep raw path, matching sirv's fallback on malformed percent escapes.
+          }
+
+          const pathnames = [decodedPathname]
+          try {
+            const uriComponentPathname = decodeURIComponent(encodedPathname)
+            if (uriComponentPathname !== decodedPathname) pathnames.push(uriComponentPathname)
+          } catch {
+            // Ignore malformed component sequences; sirv may still serve literal names.
+          }
+
+          if (pathnames.some((pathname) => shouldDenyPreviewPath(pathname))) {
             deny(res)
             return
           }
 
-          return next()
+          next()
         })
       },
     },
