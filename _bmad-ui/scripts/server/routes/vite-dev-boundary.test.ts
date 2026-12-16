@@ -3,7 +3,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { tmpdir } from "node:os"
 import { URL } from "node:url"
-import { afterEach, describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it } from "vite-plus/test"
 import { createServer as createViteServer } from "vite"
 import { setActiveProjectRoot } from "../project-context.ts"
 
@@ -163,4 +163,5 @@ describe("Vite development filesystem boundary", () => {
       await rm(tempDir, { recursive: true, force: true })
     }
   })
+
 })
