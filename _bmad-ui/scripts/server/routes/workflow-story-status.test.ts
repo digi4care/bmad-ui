@@ -35,7 +35,7 @@ function response() {
   };
 }
 
-async function createAcpFixture(): Promise<{
+async function createAcpFixture(mode: "stream" | "permission" = "stream"): Promise<{
   capturePath: string;
   projectRoot: string;
   registry: HarnessRegistryPort;
@@ -50,7 +50,7 @@ async function createAcpFixture(): Promise<{
     id: "9f2ac33d-5e1b-4b24-8e99-52ae06a5d170",
     label: "Selected ACP",
     command: process.execPath,
-    args: ["--input-type=module", "-e", fakeAcpAgentScript(capturePath, "stream")],
+    args: ["--input-type=module", "-e", fakeAcpAgentScript(capturePath, mode)],
     cwd: null,
     enabled: true,
     env: {},
@@ -98,6 +98,29 @@ async function waitForCapture(capturePath: string, prompt: string): Promise<Fake
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
   throw new Error("The selected ACP did not capture the expected story prompt");
+}
+
+async function waitForPermissionPending(capturePath: string): Promise<FakeAgentCapture> {
+  const deadline = Date.now() + 5_000;
+  while (Date.now() < deadline) {
+    try {
+      const capture = JSON.parse(await readFile(capturePath, "utf8")) as FakeAgentCapture;
+      if (capture.permissionPending === true && capture.permissionRequest) return capture;
+    } catch {}
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error("The selected ACP did not request permission");
+}
+
+async function waitForPermissionRequestId(acpSessionId: string): Promise<string> {
+  const deadline = Date.now() + 5_000;
+  while (Date.now() < deadline) {
+    const events = acpSessionManager.bufferedEvents(acpSessionId) ?? [];
+    const request = events.find((event) => event.type === "permission_request");
+    if (request && typeof request.requestId === "string") return request.requestId;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error("The selected ACP permission request id was not recorded");
 }
 async function waitForStoryStatus(
   sprintStatusFile: string,
@@ -166,7 +189,7 @@ describe("selected ACP dev-story status lifecycle", () => {
 
 describe("selected ACP code-review status lifecycle", () => {
   it("moves the sprint story to done after successful completion", async () => {
-    const fixture = await createAcpFixture();
+    const fixture = await createAcpFixture("permission");
     const storyId = "7-4-code-review-status";
     const { sprintStatusFile } = getProjectPaths();
     await writeFile(sprintStatusFile, `${storyId}: in-progress\n`, "utf8");
@@ -179,19 +202,28 @@ describe("selected ACP code-review status lifecycle", () => {
     expect(started.statusCode).toBe(202);
     expect(started.json()).toMatchObject({ status: "started" });
 
-    const statusAtStart = await readFile(sprintStatusFile, "utf8");
     const capture = await waitForCapture(fixture.capturePath, `/bmad-code-review ${storyId}`);
     expect(capture).toMatchObject({ cwd: fixture.projectRoot });
+    const permissionCapture = await waitForPermissionPending(fixture.capturePath);
+    expect(permissionCapture.permissionPending).toBe(true);
+
     const acpSessionId = acpSessionManager
       .list()
       .find((session) => session.projectRoot === fixture.projectRoot)?.id;
     expect(acpSessionId).toBeDefined();
-    const completion = await waitForPromptCompletion(acpSessionId as string);
+    if (!acpSessionId) throw new Error("Expected selected ACP session ID");
+
+    const statusBeforeCompletion = await readFile(sprintStatusFile, "utf8");
+    expect(statusBeforeCompletion).toMatch(new RegExp(`^${storyId}: in-progress$`, "m"));
+
+    const permissionRequestId = await waitForPermissionRequestId(acpSessionId);
+    acpSessionManager.resolvePermission(acpSessionId, permissionRequestId, { optionId: "allow-once" });
+
+    const completion = await waitForPromptCompletion(acpSessionId);
     expect(completion).toMatchObject({ type: "prompt_completed", stopReason: "end_turn" });
     await waitForStoryStatus(sprintStatusFile, storyId, "done");
     const statusAtCompletion = await readFile(sprintStatusFile, "utf8");
 
-    expect(statusAtStart).toMatch(new RegExp(`^${storyId}: in-progress$`, "m"));
     expect(statusAtCompletion).toMatch(new RegExp(`^${storyId}: done$`, "m"));
   }, 10_000);
 });
