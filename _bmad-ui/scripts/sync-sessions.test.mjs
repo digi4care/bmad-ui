@@ -304,6 +304,24 @@ describe("parseCLISessionContent — git_commits and git_pushes", () => {
 		expect(result.git_pushes).toBe(0);
 		expect(result.outcome).toBe("no-output");
 	});
+
+	it("does not count an escaped unterminated quoted config value as a commit", () => {
+		const command = String.raw`git -c user.name="Agent \" commit`;
+		const content = makeSession([
+			baseStart(),
+			{
+				type: "tool.execution_start",
+				data: { toolName: "bash", arguments: { command } },
+			},
+			{ type: "assistant.turn_end", timestamp: "2026-04-01T10:02:00.000Z" },
+		]);
+
+		const result = parseCLISessionContent("test-sid", content, NON_COMMITTING);
+		expect(result.git_commits).toBe(0);
+		expect(result.git_pushes).toBe(0);
+		expect(result.outcome).toBe("no-output");
+	});
+
 	it("does not treat generic git -c commands as commits", () => {
 		const content = makeSession([
 			baseStart(),
