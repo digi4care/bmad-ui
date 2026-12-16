@@ -2,7 +2,7 @@
 import { fileURLToPath } from "node:url"
 import { GenericContainer } from "testcontainers"
 
-const PLAYWRIGHT_IMAGE = "bmad-ui-playwright:v1.65.2-noble"
+const PLAYWRIGHT_IMAGE = "bmad-ui-playwright:v1.66.0-noble"
 const PLAYWRIGHT_IMAGE_CONTEXT = fileURLToPath(
   new URL("./playwright-image/", import.meta.url),
 )
