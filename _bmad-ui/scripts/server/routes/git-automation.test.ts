@@ -474,6 +474,7 @@ describe.skipIf(process.platform === "win32")("Git automation absorbed concurren
       XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME,
       XDG_DATA_HOME: process.env.XDG_DATA_HOME,
       GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL,
+      PATH: process.env.PATH,
     }
     process.env.HOME = home
     process.env.XDG_CONFIG_HOME = path.join(home, ".config")
@@ -580,7 +581,6 @@ describe.skipIf(process.platform === "win32")("Git automation absorbed concurren
       const { stdout: branches } = await git(["branch", "--list", sessionId], projectRoot)
       expect(branches.trim()).not.toBe("")
 
-      process.env.PATH = originalPath
     } finally {
       try {
         await git(["worktree", "remove", "--force", worktreePath], projectRoot)
@@ -726,6 +726,7 @@ describe.skipIf(process.platform === "win32")("Git automation pre-merge concurre
       XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME,
       XDG_DATA_HOME: process.env.XDG_DATA_HOME,
       GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL,
+      PATH: process.env.PATH,
     }
     process.env.HOME = home
     process.env.XDG_CONFIG_HOME = path.join(home, ".config")
@@ -813,7 +814,6 @@ describe.skipIf(process.platform === "win32")("Git automation pre-merge concurre
       expect(runBody).toMatchObject({ status: "failed" })
       expect(String(runBody.error ?? "") + " " + String(runBody.summary ?? "")).toMatch(/local main moved before merge/i)
 
-      process.env.PATH = originalPath
 
       const { stdout: postMainShaStdout } = await git(["rev-parse", "main"], projectRoot)
       expect(postMainShaStdout.trim()).toBe(concurrentSha)
