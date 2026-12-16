@@ -1,12 +1,12 @@
-import { mkdir, mkdtemp, readFile, rm, symlink } from "node:fs/promises"
-import { tmpdir } from "node:os"
-import path from "node:path"
-import { afterEach, describe, expect, it } from "vitest"
-import { serviceChildLaunchGate } from "./runtime/sessions.ts"
-import { checkHarnessConnection, resolveHarnessWorkingDirectory } from "./harness-connection.ts"
-import type { HarnessRuntimeConfig } from "./harness-registry.ts"
+import { mkdir, mkdtemp, readFile, rm, symlink } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vite-plus/test";
+import { serviceChildLaunchGate } from "./runtime/sessions.ts";
+import { checkHarnessConnection, resolveHarnessWorkingDirectory } from "./harness-connection.ts";
+import type { HarnessRuntimeConfig } from "./harness-registry.ts";
 
-const temporaryRoots: string[] = []
+const temporaryRoots: string[] = [];
 const fakeAgent = `
 import * as acp from "@agentclientprotocol/sdk"
 import { Readable, Writable } from "node:stream"
@@ -16,13 +16,13 @@ app.onRequest(acp.methods.agent.initialize, () => ({
   agentCapabilities: { loadSession: false },
 }))
 app.connect(acp.ndJsonStream(Writable.toWeb(process.stdout), Readable.toWeb(process.stdin)))
-`
+`;
 
 afterEach(async () => {
   await Promise.all(
-    temporaryRoots.splice(0).map((root) => rm(root, { recursive: true, force: true }))
-  )
-})
+    temporaryRoots.splice(0).map((root) => rm(root, { recursive: true, force: true })),
+  );
+});
 
 function harness(command: string, args: string[] = []): HarnessRuntimeConfig {
   return {
@@ -33,7 +33,7 @@ function harness(command: string, args: string[] = []): HarnessRuntimeConfig {
     cwd: null,
     enabled: true,
     env: {},
-  }
+  };
 }
 
 describe("ACP harness connection check", () => {
@@ -41,11 +41,11 @@ describe("ACP harness connection check", () => {
     const result = await checkHarnessConnection(
       harness(process.execPath, ["--input-type=module", "-e", fakeAgent]),
       process.cwd(),
-      5_000
-    )
+      5_000,
+    );
 
-    expect(result).toMatchObject({ ok: true, protocolVersion: 1 })
-  })
+    expect(result).toMatchObject({ ok: true, protocolVersion: 1 });
+  });
 
   // These checks exercise real child processes; fake timers cannot advance a subprocess clock.
   it.each([
@@ -78,67 +78,66 @@ describe("ACP harness connection check", () => {
       code: "timeout",
     },
   ])("reports an actionable result for $name", async ({ command, args, timeoutMs, code }) => {
-    const result = await checkHarnessConnection(harness(command, args), process.cwd(), timeoutMs)
+    const result = await checkHarnessConnection(harness(command, args), process.cwd(), timeoutMs);
 
-    expect(result).toMatchObject({ ok: false, code })
-    if (!result.ok) expect(result.message).not.toContain("ordinary output")
-  })
+    expect(result).toMatchObject({ ok: false, code });
+    if (!result.ok) expect(result.message).not.toContain("ordinary output");
+  });
   it("stops descendants of a timed-out connection check", async () => {
-    const root = await mkdtemp(path.join(tmpdir(), "bmad-ui-harness-child-"))
-    temporaryRoots.push(root)
-    const pidFile = path.join(root, "descendant.pid")
+    const root = await mkdtemp(path.join(tmpdir(), "bmad-ui-harness-child-"));
+    temporaryRoots.push(root);
+    const pidFile = path.join(root, "descendant.pid");
     const descendant = `
       process.on("SIGTERM", () => {})
       setInterval(() => {}, 1_000)
-    `
+    `;
     const parent = `
       import { spawn } from "node:child_process"
       import { writeFileSync } from "node:fs"
       const child = spawn(process.execPath, ["-e", ${JSON.stringify(descendant)}], { stdio: "ignore" })
       writeFileSync(${JSON.stringify(pidFile)}, String(child.pid))
       setInterval(() => {}, 1_000)
-    `
-    let descendantPid: number | undefined
+    `;
+    let descendantPid: number | undefined;
     try {
       const result = await checkHarnessConnection(
         harness(process.execPath, ["--input-type=module", "-e", parent]),
         process.cwd(),
-        250
-      )
-      descendantPid = Number(await readFile(pidFile, "utf8"))
-      expect(result).toMatchObject({ ok: false, code: "timeout" })
-      expect(() => process.kill(descendantPid!, 0)).toThrow()
+        250,
+      );
+      descendantPid = Number(await readFile(pidFile, "utf8"));
+      expect(result).toMatchObject({ ok: false, code: "timeout" });
+      expect(() => process.kill(descendantPid!, 0)).toThrow();
     } finally {
       if (descendantPid) {
         try {
-          process.kill(descendantPid, "SIGKILL")
+          process.kill(descendantPid, "SIGKILL");
         } catch {
           // The tree cleanup may already have stopped it.
         }
       }
     }
-  })
-
+  });
 
   it("rejects working directories that resolve outside the project", async () => {
-    const root = await mkdtemp(path.join(tmpdir(), "bmad-ui-harness-cwd-"))
-    temporaryRoots.push(root)
-    const project = path.join(root, "project")
-    const outside = path.join(root, "outside")
-    await Promise.all([mkdir(project), mkdir(outside)])
+    const root = await mkdtemp(path.join(tmpdir(), "bmad-ui-harness-cwd-"));
+    temporaryRoots.push(root);
+    const project = path.join(root, "project");
+    const outside = path.join(root, "outside");
+    await Promise.all([mkdir(project), mkdir(outside)]);
     await symlink(
       outside,
       path.join(project, "linked-outside"),
-      process.platform === "win32" ? "junction" : "dir"
-    )
+      process.platform === "win32" ? "junction" : "dir",
+    );
 
-    await expect(resolveHarnessWorkingDirectory(project, "linked-outside")).rejects.toThrow()
-  })
+    await expect(resolveHarnessWorkingDirectory(project, "linked-outside")).rejects.toThrow();
+  });
   it("does not spawn a harness after child-launch admission closes", async () => {
-    serviceChildLaunchGate.close()
+    serviceChildLaunchGate.close();
 
     await expect(
-      checkHarnessConnection(harness(process.execPath, ["-e", "process.exit(0)"]), process.cwd())
-    ).rejects.toThrow("Child process launch admission is closed")
-  })
-})
+      checkHarnessConnection(harness(process.execPath, ["-e", "process.exit(0)"]), process.cwd()),
+    ).rejects.toThrow("Child process launch admission is closed");
+  });
+});

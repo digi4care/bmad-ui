@@ -28,12 +28,43 @@ minimumReleaseAgeExclude:
   - 'seroval-plugins@1.8.1'
   - 'seroval@1.8.5'
   - 'vite@8.4.1'
+  - vite-plus
+  - '@voidzero-dev/*'
+  - oxlint
+  - '@oxlint/*'
+  - tsrs
+  - '@tsrs/*'
+  - oxfmt
+  - '@oxfmt/*'
+  - vitest
+  - '@vitest/*'
 permissions:
+  '@tanstack/oracles':
+    skills:
+      [
+        oracles-design,
+        oracles-evaluate-review,
+        oracles-explore,
+        oracles-review,
+        oracles-setup
+      ]
   '@tanstack/react-router':
-    skills: [migrate-from-react-router, react-router, router-query]
+    skills: [ migrate-from-react-router, react-router, router-query ]
   cpu-features:
     build: true
+  fallow:
+    skills: [ fallow, fallow-setup ]
   protobufjs:
     build: true
   ssh2:
     build: true
+skills:
+  dirs:
+    - .agents/skills
+catalog:
+  vite: npm:@voidzero-dev/vite-plus-core@8.4.4000
+  vitest: 5.1.2
+  vite-plus: 1.11.0
+overrides:
+  vite@*: 'catalog:'
+  vitest@*: 'catalog:'

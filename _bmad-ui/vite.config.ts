@@ -4,7 +4,7 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 import tailwindcss from "@tailwindcss/vite"
 import react from "@vitejs/plugin-react"
-import { defineConfig } from "vitest/config"
+import { defineConfig, lazyPlugins } from "vite-plus"
 import { attachApi } from "./scripts/agent-server.ts"
 import { ServiceSecurity } from "./scripts/server/service-security.ts"
 import { staticDataPlugin } from "./scripts/vite-plugin-static-data.ts"
@@ -13,7 +13,9 @@ const __viteConfigDir = path.dirname(fileURLToPath(import.meta.url))
 const LOOPBACK_HOSTS: Record<string, true> = { "127.0.0.1": true, localhost: true, "::1": true, "[::1]": true }
 
 export default defineConfig(({ mode }) => ({
-  plugins: [
+  fmt: {},
+  lint: {"jsPlugins":[{"name":"vite-plus","specifier":"vite-plus/oxlint-plugin"}],"rules":{"vite-plus/prefer-vite-plus-imports":"error"},"options":{"typeAware":true,"typeCheck":true}},
+  plugins: lazyPlugins(() => [
     react(),
     tailwindcss(),
     staticDataPlugin(),
@@ -101,7 +103,7 @@ export default defineConfig(({ mode }) => ({
         process.on("exit", cleanup)
       },
     },
-  ],
+  ]),
   resolve: {
     alias: {
       "@": "/src/",

@@ -1,9 +1,9 @@
-import type { IncomingMessage, ServerResponse } from "node:http"
-import { Readable } from "node:stream"
-import { afterEach, describe, expect, it, vi } from "vitest"
-import { setActiveProjectRoot } from "../project-context.ts"
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { Readable } from "node:stream";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+import { setActiveProjectRoot } from "../project-context.ts";
 
-const state = vi.hoisted(() => ({ updates: [] as Array<{ sessionId: string; status?: string }> }))
+const state = vi.hoisted(() => ({ updates: [] as Array<{ sessionId: string; status?: string }> }));
 
 vi.mock("../analytics/index.ts", () => ({
   DEFAULT_WORKFLOW_MODEL: "test-model",
@@ -36,10 +36,10 @@ vi.mock("../analytics/index.ts", () => ({
     status: session.status,
   }),
   upsertAnalyticsSession: vi.fn(async (update: { sessionId: string; status?: string }) => {
-    state.updates.push(update)
+    state.updates.push(update);
   }),
   zeroUsage: () => ({}),
-}))
+}));
 
 vi.mock("../runtime/index.ts", () => ({
   buildAgentCommand: () => "test",
@@ -58,64 +58,70 @@ vi.mock("../runtime/index.ts", () => ({
   runningSessionProcesses: new Map(),
   setActiveWorkflowSkill: vi.fn(),
   startRuntimeSession: async (session: { status: string }) => {
-    session.status = "running"
-    throw new Error("Child process launch admission is closed")
+    session.status = "running";
+    throw new Error("Child process launch admission is closed");
   },
-}))
+}));
 
-import { handleSessionRoutes } from "./sessions.ts"
-import { handleWorkflowRoutes } from "./workflow.ts"
+import { handleSessionRoutes } from "./sessions.ts";
+import { handleWorkflowRoutes } from "./workflow.ts";
 
 afterEach(() => {
-  setActiveProjectRoot(null)
-  state.updates.length = 0
-})
+  setActiveProjectRoot(null);
+  state.updates.length = 0;
+});
 
 function response() {
-  let statusCode = 0
-  let body = ""
+  let statusCode = 0;
+  let body = "";
   const res = {
     writeHead(status: number) {
-      statusCode = status
-      return res
+      statusCode = status;
+      return res;
     },
     end(value = "") {
-      body = value
+      body = value;
     },
-  } as unknown as ServerResponse
-  return { res, get statusCode() { return statusCode }, json: () => JSON.parse(body) as { error?: string } }
+  } as unknown as ServerResponse;
+  return {
+    res,
+    get statusCode() {
+      return statusCode;
+    },
+    json: () => JSON.parse(body) as { error?: string },
+  };
 }
 
 function postRequest(body: object): IncomingMessage {
-  const req = Readable.from([JSON.stringify(body)])
-  req.method = "POST"
-  return req as IncomingMessage
+  const req = Readable.from([JSON.stringify(body)]);
+  req.method = "POST";
+  return req as IncomingMessage;
 }
 
 describe("start route admission failure handling", () => {
   it("finalizes a rejected session start instead of leaving it running", async () => {
-    setActiveProjectRoot("/tmp")
-    const result = response()
+    setActiveProjectRoot("/tmp");
+    const result = response();
     await handleSessionRoutes(
       new URL("http://localhost/api/session/session-call/start"),
       postRequest({}),
-      result.res
-    )
+      result.res,
+    );
 
-    expect(result.statusCode).toBe(500)
-    expect(state.updates.at(-1)).toMatchObject({ sessionId: "session-call", status: "failed" })
-  })
+    expect(result.statusCode).toBe(500);
+    expect(state.updates.at(-1)).toMatchObject({ sessionId: "session-call", status: "failed" });
+  });
 
   it("finalizes a rejected workflow start instead of leaving it running", async () => {
-    setActiveProjectRoot("/tmp")
-    const result = response()
+    setActiveProjectRoot("/tmp");
+    const result = response();
     await handleWorkflowRoutes(
       new URL("http://localhost/api/workflow/run-skill"),
       postRequest({ skill: "test-skill" }),
-      result.res
-    )
+      result.res,
+    );
 
-    expect(result.statusCode).toBe(500)
-    expect(state.updates.at(-1)).toMatchObject({ status: "failed" })
-  })
-})
+    expect(result.statusCode).toBe(500);
+    expect(state.updates.at(-1)).toMatchObject({ status: "failed" });
+  });
+});
