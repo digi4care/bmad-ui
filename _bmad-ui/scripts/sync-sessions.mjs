@@ -100,14 +100,14 @@ const MIN_HUMAN_CONTENT_LEN = 10;
 /** Regex to strip auto-injected XML wrappers from user messages. */
 const AUTO_INJECTED_XML_RE =
 	/<(?:skill-context|reminder|context|current_datetime|invoked_skills|userRequest|system_notification|summary|available_skills|plan_mode)[^>]*>[\s\S]*?<\/(?:skill-context|reminder|context|current_datetime|invoked_skills|userRequest|system_notification|summary|available_skills|plan_mode)>/g;
-const GIT_CONFIG_ARGUMENT = String.raw`(?:[^\s'"]|"[^"]*"|'[^']*')+`;
+const GIT_CONFIG_ARGUMENT = String.raw`(?:[^\s'"]|"[^"\\]*(?:\\.[^"\\]*)*"|'[^']*')+`;
 const GIT_COMMIT_RE = new RegExp(
 	String.raw`\bgit(?:\s+-c\s+${GIT_CONFIG_ARGUMENT})*\s+commit\b`,
-	"i",
+	"is",
 );
 const GIT_PUSH_RE = new RegExp(
 	String.raw`\bgit(?:\s+-c\s+${GIT_CONFIG_ARGUMENT})*\s+push\b`,
-	"i",
+	"is",
 );
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
