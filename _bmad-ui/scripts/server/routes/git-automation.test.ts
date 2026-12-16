@@ -1,9 +1,26 @@
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { execFile } from "node:child_process"
+import { promisify } from "node:util"
 import type { IncomingMessage, ServerResponse } from "node:http"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { Readable } from "node:stream"
-import { afterEach, describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
+
+const mockAnalyticsState = vi.hoisted(() => ({ failDone: false }))
+
+vi.mock("../analytics/index.ts", async () => {
+  const actual = await vi.importActual("../analytics/index.ts")
+  return {
+    ...actual,
+    upsertAnalyticsSession: async (update: unknown, projectPaths: unknown) => {
+      if (mockAnalyticsState.failDone && update?.gitAutomation?.status === "done") {
+        throw new Error("simulated post-push finalization write failure")
+      }
+      return (actual as { upsertAnalyticsSession: (u: unknown, p: unknown) => Promise<void> }).upsertAnalyticsSession(update, projectPaths)
+    },
+  }
+})
 import {
   persistSessionAnalytics,
   sessionToAnalyticsUpdate,
@@ -14,9 +31,11 @@ import { getActiveProjectRoot, setActiveProjectRoot } from "../project-context.t
 import { handleApiRequest } from "./index.ts"
 
 const originalProjectRoot = getActiveProjectRoot()
+const execFileAsync = promisify(execFile)
 const temporaryRoots: string[] = []
 
 afterEach(async () => {
+  mockAnalyticsState.failDone = false
   setActiveProjectRoot(originalProjectRoot)
   await Promise.all(temporaryRoots.splice(0).map((root) => rm(root, { recursive: true, force: true })))
 })
@@ -311,8 +330,10 @@ describe.skipIf(process.platform === "win32")("Git automation consent API", () =
 
       const commands = (await readFile(recorder.commandLog, "utf8")).trim().split(/\r?\n/)
       expect(commands).toEqual([
+        "rev-parse main",
         "checkout main",
         "fetch origin main",
+        "rev-parse main",
         `merge --no-edit ${conflictBranch}`,
       ])
       expect(commands.join("\n")).not.toMatch(/merge --abort|-Xours|-Xtheirs|push|worktree remove|branch -D/i)
@@ -322,3 +343,754 @@ describe.skipIf(process.platform === "win32")("Git automation consent API", () =
   })
 })
 
+
+describe.skipIf(process.platform === "win32")("Git automation rejected push rollback", () => {
+  it("restores local main after rejected push while preserving feature worktree and branch", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "bmad-git-push-rollback-"))
+    temporaryRoots.push(root)
+
+    const home = path.join(root, "home")
+    await mkdir(home, { recursive: true })
+    const gitConfigPath = path.join(home, ".gitconfig")
+    await writeFile(
+      gitConfigPath,
+      "[user]\n\tname = QA Push Rollback\n\temail = qa@example.com\n[protocol \"file\"]\n\tallow = always\n"
+    )
+
+    const previous = {
+      HOME: process.env.HOME,
+      XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME,
+      XDG_DATA_HOME: process.env.XDG_DATA_HOME,
+      GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL,
+    }
+    process.env.HOME = home
+    process.env.XDG_CONFIG_HOME = path.join(home, ".config")
+    process.env.XDG_DATA_HOME = path.join(home, ".local", "share")
+    process.env.GIT_CONFIG_GLOBAL = gitConfigPath
+
+    const git = async (args: string[], cwd?: string) => {
+      const options: Record<string, unknown> = {}
+      if (cwd) options.cwd = cwd
+      const { stdout, stderr } = await execFileAsync("git", args, options)
+      return { stdout, stderr }
+    }
+
+    const projectRoot = path.join(root, "project")
+    const remotePath = path.join(root, "remote.git")
+    const worktreePath = path.join(root, "worktree-feature")
+    const sessionId = "feature-push-rejected"
+
+    try {
+      await mkdir(projectRoot)
+      await git(["init", "-b", "main"], projectRoot)
+      await writeFile(path.join(projectRoot, "README.md"), "initial\n")
+      await git(["add", "."], projectRoot)
+      await git(["commit", "-m", "initial"], projectRoot)
+
+      await git(["init", "--bare", remotePath])
+
+      await git(["remote", "add", "origin", remotePath], projectRoot)
+      await git(["push", "-u", "origin", "main"], projectRoot)
+
+      const hookPath = path.join(remotePath, "hooks", "pre-receive")
+      await writeFile(hookPath, "#!/bin/sh\necho \"rejected by test pre-receive hook\" >&2\nexit 1\n")
+      await chmod(hookPath, 0o755)
+
+      await git(["checkout", "-b", sessionId], projectRoot)
+      await writeFile(path.join(projectRoot, "feature.txt"), "feature\n")
+      await git(["add", "."], projectRoot)
+      await git(["commit", "-m", "feature"], projectRoot)
+      await git(["checkout", "main"], projectRoot)
+      await git(["worktree", "add", worktreePath, sessionId], projectRoot)
+
+      const { stdout: preRunShaStdout } = await git(["rev-parse", "main"], projectRoot)
+      const preRunSha = preRunShaStdout.trim()
+      const { stdout: remotePreShaStdout } = await git(["--git-dir", remotePath, "rev-parse", "refs/heads/main"])
+      const remotePreSha = remotePreShaStdout.trim()
+
+      setActiveProjectRoot(projectRoot)
+      await upsertAnalyticsSession({
+        sessionId,
+        skill: "bmad-dev-story",
+        model: "test-model",
+        status: "completed",
+        startedAt: "2026-01-01T00:00:00.000Z",
+        endedAt: null,
+        usage: null,
+        worktreePath,
+      })
+      await completeSession(sessionId, worktreePath)
+
+      const enabled = await apiRequest("PUT", "/api/project/git-automation", { enabled: true })
+      expect(enabled.json()).toMatchObject({ enabled: true })
+
+      const run = await apiRequest(
+        "POST",
+        `/api/session/${encodeURIComponent(sessionId)}/git-automation/run`
+      )
+      expect(run.statusCode).toBe(200)
+      expect(run.json()).toMatchObject({ status: "failed" })
+
+      const { stdout: postMainShaStdout } = await git(["rev-parse", "main"], projectRoot)
+      expect(postMainShaStdout.trim()).toBe(preRunSha)
+
+      const { stdout: postRemoteShaStdout } = await git(["--git-dir", remotePath, "rev-parse", "refs/heads/main"])
+      expect(postRemoteShaStdout.trim()).toBe(remotePreSha)
+
+      const { stdout: worktrees } = await git(["worktree", "list", "--porcelain"], projectRoot)
+      expect(worktrees).toContain(worktreePath)
+
+      const { stdout: branches } = await git(["branch", "--list", sessionId], projectRoot)
+      expect(branches.trim()).not.toBe("")
+    } finally {
+      try {
+        await git(["worktree", "remove", "--force", worktreePath], projectRoot)
+      } catch {
+        // ignore cleanup errors for temp fixture
+      }
+      for (const [key, value] of Object.entries(previous)) {
+        if (value === undefined) delete (process.env as Record<string, string | undefined>)[key]
+        else (process.env as Record<string, string | undefined>)[key] = value
+      }
+    }
+  })
+})
+
+describe.skipIf(process.platform === "win32")("Git automation absorbed concurrent main protection", () => {
+  it("aborts before merge when local main advances after fetch", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "bmad-git-absorbed-"))
+    temporaryRoots.push(root)
+
+    const home = path.join(root, "home")
+    await mkdir(home, { recursive: true })
+    const gitConfigPath = path.join(home, ".gitconfig")
+    await writeFile(
+      gitConfigPath,
+      "[user]\n\tname = QA Absorbed\n\temail = qa@example.com\n[protocol \"file\"]\n\tallow = always\n"
+    )
+
+    const previous = {
+      HOME: process.env.HOME,
+      XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME,
+      XDG_DATA_HOME: process.env.XDG_DATA_HOME,
+      GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL,
+    }
+    process.env.HOME = home
+    process.env.XDG_CONFIG_HOME = path.join(home, ".config")
+    process.env.XDG_DATA_HOME = path.join(home, ".local", "share")
+    process.env.GIT_CONFIG_GLOBAL = gitConfigPath
+
+    const git = async (args: string[], cwd?: string) => {
+      const options: Record<string, unknown> = {}
+      if (cwd) options.cwd = cwd
+      const { stdout, stderr } = await execFileAsync("git", args, options)
+      return { stdout, stderr }
+    }
+
+    const projectRoot = path.join(root, "project")
+    const remotePath = path.join(root, "remote.git")
+    const worktreePath = path.join(root, "worktree-feature")
+    const sessionId = "feature-absorbed"
+
+    try {
+      await mkdir(projectRoot)
+      await git(["init", "-b", "main"], projectRoot)
+      await writeFile(path.join(projectRoot, "README.md"), "initial\n")
+      await git(["add", "."], projectRoot)
+      await git(["commit", "-m", "initial"], projectRoot)
+      const { stdout: initialShaOut } = await git(["rev-parse", "main"], projectRoot)
+      const initialSha = initialShaOut.trim()
+
+      await git(["init", "--bare", remotePath])
+      await git(["remote", "add", "origin", remotePath], projectRoot)
+      await git(["push", "-u", "origin", "main"], projectRoot)
+
+      const hookPath = path.join(remotePath, "hooks", "pre-receive")
+      await writeFile(hookPath, "#!/bin/sh\necho \"rejected by test pre-receive hook\" >&2\nexit 1\n")
+      await chmod(hookPath, 0o755)
+
+      // feature branch
+      await git(["checkout", "-b", sessionId], projectRoot)
+      await writeFile(path.join(projectRoot, "feature.txt"), "feature\n")
+      await git(["add", "."], projectRoot)
+      await git(["commit", "-m", "feature"], projectRoot)
+      await git(["checkout", "main"], projectRoot)
+
+      // concurrent commit on main (absorbed by merge)
+      await writeFile(path.join(projectRoot, "concurrent.txt"), "concurrent\n")
+      await git(["add", "."], projectRoot)
+      await git(["commit", "-m", "concurrent"], projectRoot)
+      const { stdout: concurrentShaOut } = await git(["rev-parse", "main"], projectRoot)
+      const concurrentSha = concurrentShaOut.trim()
+
+      await git(["worktree", "add", worktreePath, sessionId], projectRoot)
+
+      const realGit = (await execFileAsync("which", ["git"])).stdout.trim()
+
+      // shim: first `git rev-parse main` returns stale (pre-concurrent) SHA
+      const binDirectory = path.join(root, "git-shim-bin")
+      const counterFile = path.join(root, "revparse-counter")
+      await mkdir(binDirectory)
+      const shimPath = path.join(binDirectory, "git")
+      await writeFile(
+        shimPath,
+        `#!/bin/sh\nif [ "$1" = "rev-parse" ] && [ "$2" = "main" ] && [ -z "$3" ]; then\n  if [ ! -f "${counterFile}" ]; then echo 0 > "${counterFile}"; fi\n  n=$(cat "${counterFile}")\n  if [ "$n" = "0" ]; then echo 1 > "${counterFile}"; echo "${initialSha}"; exit 0; fi\nfi\nexec "${realGit}" "$@"\n`
+      )
+      await chmod(shimPath, 0o755)
+
+      const originalPath = process.env.PATH
+      process.env.PATH = `${binDirectory}${path.delimiter}${originalPath ?? ""}`
+
+      setActiveProjectRoot(projectRoot)
+      await upsertAnalyticsSession({
+        sessionId,
+        skill: "bmad-dev-story",
+        model: "test-model",
+        status: "completed",
+        startedAt: "2026-01-01T00:00:00.000Z",
+        endedAt: null,
+        usage: null,
+        worktreePath,
+      })
+      await completeSession(sessionId, worktreePath)
+
+      const enabled = await apiRequest("PUT", "/api/project/git-automation", { enabled: true })
+      expect(enabled.json()).toMatchObject({ enabled: true })
+
+      const run = await apiRequest(
+        "POST",
+        `/api/session/${encodeURIComponent(sessionId)}/git-automation/run`
+      )
+      expect(run.statusCode).toBe(200)
+      const runBody = run.json()
+      expect(runBody).toMatchObject({ status: "failed" })
+      expect(String(runBody.error ?? "") + " " + String(runBody.summary ?? "")).toMatch(/local main moved before merge/i)
+
+      const { stdout: postMainShaStdout } = await git(["rev-parse", "main"], projectRoot)
+      const postMainSha = postMainShaStdout.trim()
+      // aborted before merge: local main remains at concurrent commit
+      expect(postMainSha).toBe(concurrentSha)
+
+      const { stdout: postRemoteShaStdout } = await git(["--git-dir", remotePath, "rev-parse", "refs/heads/main"])
+      expect(postRemoteShaStdout.trim()).toBe(initialSha)
+
+      const { stdout: worktrees } = await git(["worktree", "list", "--porcelain"], projectRoot)
+      expect(worktrees).toContain(worktreePath)
+
+      const { stdout: branches } = await git(["branch", "--list", sessionId], projectRoot)
+      expect(branches.trim()).not.toBe("")
+
+      process.env.PATH = originalPath
+    } finally {
+      try {
+        await git(["worktree", "remove", "--force", worktreePath], projectRoot)
+      } catch {
+        // ignore
+      }
+      for (const [key, value] of Object.entries(previous)) {
+        if (value === undefined) delete (process.env as Record<string, string | undefined>)[key]
+        else (process.env as Record<string, string | undefined>)[key] = value
+      }
+    }
+  })
+})
+
+describe.skipIf(process.platform === "win32")("Git automation post-push finalization failure", () => {
+  it("keeps pushed merge tip and does not claim rollback or preserved worktree", async () => {
+    mockAnalyticsState.failDone = true
+    const root = await mkdtemp(path.join(tmpdir(), "bmad-git-finalize-"))
+    temporaryRoots.push(root)
+
+    const home = path.join(root, "home")
+    await mkdir(home, { recursive: true })
+    const gitConfigPath = path.join(home, ".gitconfig")
+    await writeFile(
+      gitConfigPath,
+      "[user]\n\tname = QA Finalize\n\temail = qa@example.com\n[protocol \"file\"]\n\tallow = always\n"
+    )
+
+    const previous = {
+      HOME: process.env.HOME,
+      XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME,
+      XDG_DATA_HOME: process.env.XDG_DATA_HOME,
+      GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL,
+    }
+    process.env.HOME = home
+    process.env.XDG_CONFIG_HOME = path.join(home, ".config")
+    process.env.XDG_DATA_HOME = path.join(home, ".local", "share")
+    process.env.GIT_CONFIG_GLOBAL = gitConfigPath
+
+    const git = async (args: string[], cwd?: string) => {
+      const options: Record<string, unknown> = {}
+      if (cwd) options.cwd = cwd
+      const { stdout, stderr } = await execFileAsync("git", args, options)
+      return { stdout, stderr }
+    }
+
+    const projectRoot = path.join(root, "project")
+    const remotePath = path.join(root, "remote.git")
+    const worktreePath = path.join(root, "worktree-feature")
+    const sessionId = "feature-finalize"
+
+    try {
+      await mkdir(projectRoot)
+      await git(["init", "-b", "main"], projectRoot)
+      await writeFile(path.join(projectRoot, "README.md"), "initial\n")
+      await git(["add", "."], projectRoot)
+      await git(["commit", "-m", "initial"], projectRoot)
+
+      await git(["init", "--bare", remotePath])
+      await git(["remote", "add", "origin", remotePath], projectRoot)
+      await git(["push", "-u", "origin", "main"], projectRoot)
+
+      await git(["checkout", "-b", sessionId], projectRoot)
+      await writeFile(path.join(projectRoot, "feature.txt"), "feature\n")
+      await git(["add", "."], projectRoot)
+      await git(["commit", "-m", "feature"], projectRoot)
+      await git(["checkout", "main"], projectRoot)
+      await git(["worktree", "add", worktreePath, sessionId], projectRoot)
+
+      const { stdout: preRunShaStdout } = await git(["rev-parse", "main"], projectRoot)
+      const preRunSha = preRunShaStdout.trim()
+      const { stdout: remotePreShaStdout } = await git(["--git-dir", remotePath, "rev-parse", "refs/heads/main"])
+      const remotePreSha = remotePreShaStdout.trim()
+
+      setActiveProjectRoot(projectRoot)
+      await upsertAnalyticsSession({
+        sessionId,
+        skill: "bmad-dev-story",
+        model: "test-model",
+        status: "completed",
+        startedAt: "2026-01-01T00:00:00.000Z",
+        endedAt: null,
+        usage: null,
+        worktreePath,
+      })
+      await completeSession(sessionId, worktreePath)
+
+      const enabled = await apiRequest("PUT", "/api/project/git-automation", { enabled: true })
+      expect(enabled.json()).toMatchObject({ enabled: true })
+
+      const run = await apiRequest(
+        "POST",
+        `/api/session/${encodeURIComponent(sessionId)}/git-automation/run`
+      )
+      expect(run.statusCode).toBe(200)
+      const runBody = run.json()
+      expect(runBody).toMatchObject({ status: "failed" })
+      expect(String(runBody.error ?? "")).toMatch(/post-push finalization/i)
+      expect(String(runBody.summary ?? "")).toMatch(/post-push finalization/i)
+      expect(String(runBody.summary ?? "")).not.toMatch(/manual recovery|rollback|preserved/i)
+
+      const { stdout: postMainShaStdout } = await git(["rev-parse", "main"], projectRoot)
+      const postMainSha = postMainShaStdout.trim()
+      expect(postMainSha).not.toBe(preRunSha)
+
+      const { stdout: postRemoteShaStdout } = await git(["--git-dir", remotePath, "rev-parse", "refs/heads/main"])
+      expect(postRemoteShaStdout.trim()).toBe(postMainSha)
+
+      const { stdout: worktrees } = await git(["worktree", "list", "--porcelain"], projectRoot)
+      expect(worktrees).not.toContain(worktreePath)
+
+      const { stdout: branches } = await git(["branch", "--list", sessionId], projectRoot)
+      expect(branches.trim()).toBe("")
+
+    } finally {
+      try {
+        await git(["worktree", "remove", "--force", worktreePath], projectRoot)
+      } catch {
+        // ignore
+      }
+      for (const [key, value] of Object.entries(previous)) {
+        if (value === undefined) delete (process.env as Record<string, string | undefined>)[key]
+        else (process.env as Record<string, string | undefined>)[key] = value
+      }
+    }
+  })
+})
+
+
+describe.skipIf(process.platform === "win32")("Git automation pre-merge concurrent main", () => {
+  it("aborts before merge and push when local main advances after fetch", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "bmad-git-premerge-"))
+    temporaryRoots.push(root)
+
+    const home = path.join(root, "home")
+    await mkdir(home, { recursive: true })
+    const gitConfigPath = path.join(home, ".gitconfig")
+    await writeFile(
+      gitConfigPath,
+      "[user]\n\tname = QA PreMerge\n\temail = qa@example.com\n[protocol \"file\"]\n\tallow = always\n"
+    )
+
+    const previous = {
+      HOME: process.env.HOME,
+      XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME,
+      XDG_DATA_HOME: process.env.XDG_DATA_HOME,
+      GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL,
+    }
+    process.env.HOME = home
+    process.env.XDG_CONFIG_HOME = path.join(home, ".config")
+    process.env.XDG_DATA_HOME = path.join(home, ".local", "share")
+    process.env.GIT_CONFIG_GLOBAL = gitConfigPath
+
+    const git = async (args: string[], cwd?: string) => {
+      const options: Record<string, unknown> = {}
+      if (cwd) options.cwd = cwd
+      const { stdout, stderr } = await execFileAsync("git", args, options)
+      return { stdout, stderr }
+    }
+
+    const projectRoot = path.join(root, "project")
+    const remotePath = path.join(root, "remote.git")
+    const worktreePath = path.join(root, "worktree-feature")
+    const sessionId = "feature-premerge"
+
+    try {
+      await mkdir(projectRoot)
+      await git(["init", "-b", "main"], projectRoot)
+      await writeFile(path.join(projectRoot, "README.md"), "initial\n")
+      await git(["add", "."], projectRoot)
+      await git(["commit", "-m", "initial"], projectRoot)
+      const { stdout: initialShaOut } = await git(["rev-parse", "main"], projectRoot)
+      const initialSha = initialShaOut.trim()
+
+      await git(["init", "--bare", remotePath])
+      await git(["remote", "add", "origin", remotePath], projectRoot)
+      await git(["push", "-u", "origin", "main"], projectRoot)
+
+      // feature branch
+      await git(["checkout", "-b", sessionId], projectRoot)
+      await writeFile(path.join(projectRoot, "feature.txt"), "feature\n")
+      await git(["add", "."], projectRoot)
+      await git(["commit", "-m", "feature"], projectRoot)
+      await git(["checkout", "main"], projectRoot)
+
+      // concurrent commit on main
+      await writeFile(path.join(projectRoot, "concurrent.txt"), "concurrent\n")
+      await git(["add", "."], projectRoot)
+      await git(["commit", "-m", "concurrent"], projectRoot)
+      const { stdout: concurrentShaOut } = await git(["rev-parse", "main"], projectRoot)
+      const concurrentSha = concurrentShaOut.trim()
+
+      await git(["worktree", "add", worktreePath, sessionId], projectRoot)
+
+      const realGit = (await execFileAsync("which", ["git"])).stdout.trim()
+
+      const binDirectory = path.join(root, "git-shim-bin")
+      const counterFile = path.join(root, "revparse-counter")
+      await mkdir(binDirectory)
+      const shimPath = path.join(binDirectory, "git")
+      await writeFile(
+        shimPath,
+        `#!/bin/sh\nif [ "$1" = "rev-parse" ] && [ "$2" = "main" ] && [ -z "$3" ]; then\n  if [ ! -f "${counterFile}" ]; then echo 0 > "${counterFile}"; fi\n  n=$(cat "${counterFile}")\n  if [ "$n" = "0" ]; then echo 1 > "${counterFile}"; echo "${initialSha}"; exit 0; fi\nfi\nexec "${realGit}" "$@"\n`
+      )
+      await chmod(shimPath, 0o755)
+
+      const originalPath = process.env.PATH
+      process.env.PATH = `${binDirectory}${path.delimiter}${originalPath ?? ""}`
+
+      setActiveProjectRoot(projectRoot)
+      await upsertAnalyticsSession({
+        sessionId,
+        skill: "bmad-dev-story",
+        model: "test-model",
+        status: "completed",
+        startedAt: "2026-01-01T00:00:00.000Z",
+        endedAt: null,
+        usage: null,
+        worktreePath,
+      })
+      await completeSession(sessionId, worktreePath)
+
+      const enabled = await apiRequest("PUT", "/api/project/git-automation", { enabled: true })
+      expect(enabled.json()).toMatchObject({ enabled: true })
+
+      const run = await apiRequest(
+        "POST",
+        `/api/session/${encodeURIComponent(sessionId)}/git-automation/run`
+      )
+      expect(run.statusCode).toBe(200)
+      const runBody = run.json()
+      expect(runBody).toMatchObject({ status: "failed" })
+      expect(String(runBody.error ?? "") + " " + String(runBody.summary ?? "")).toMatch(/local main moved before merge/i)
+
+      process.env.PATH = originalPath
+
+      const { stdout: postMainShaStdout } = await git(["rev-parse", "main"], projectRoot)
+      expect(postMainShaStdout.trim()).toBe(concurrentSha)
+
+      const { stdout: postRemoteShaStdout } = await git(["--git-dir", remotePath, "rev-parse", "refs/heads/main"])
+      expect(postRemoteShaStdout.trim()).toBe(initialSha)
+
+      const { stdout: worktrees } = await git(["worktree", "list", "--porcelain"], projectRoot)
+      expect(worktrees).toContain(worktreePath)
+
+      const { stdout: branches } = await git(["branch", "--list", sessionId], projectRoot)
+      expect(branches.trim()).not.toBe("")
+    } finally {
+      try {
+        await git(["worktree", "remove", "--force", worktreePath], projectRoot)
+      } catch {
+        // ignore
+      }
+      for (const [key, value] of Object.entries(previous)) {
+        if (value === undefined) delete (process.env as Record<string, string | undefined>)[key]
+        else (process.env as Record<string, string | undefined>)[key] = value
+      }
+    }
+  })
+})
+
+describe.skipIf(process.platform === "win32")("Git automation no-op merge push rejection", () => {
+  it("does not roll back main when merge is a no-op and push is rejected", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "bmad-git-noop-"))
+    temporaryRoots.push(root)
+
+    const home = path.join(root, "home")
+    await mkdir(home, { recursive: true })
+    const gitConfigPath = path.join(home, ".gitconfig")
+    await writeFile(
+      gitConfigPath,
+      "[user]\n\tname = QA Noop\n\temail = qa@example.com\n[protocol \"file\"]\n\tallow = always\n"
+    )
+
+    const previous = {
+      HOME: process.env.HOME,
+      XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME,
+      XDG_DATA_HOME: process.env.XDG_DATA_HOME,
+      GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL,
+    }
+    process.env.HOME = home
+    process.env.XDG_CONFIG_HOME = path.join(home, ".config")
+    process.env.XDG_DATA_HOME = path.join(home, ".local", "share")
+    process.env.GIT_CONFIG_GLOBAL = gitConfigPath
+
+    const git = async (args: string[], cwd?: string) => {
+      const options: Record<string, unknown> = {}
+      if (cwd) options.cwd = cwd
+      const { stdout, stderr } = await execFileAsync("git", args, options)
+      return { stdout, stderr }
+    }
+
+    const projectRoot = path.join(root, "project")
+    const remotePath = path.join(root, "remote.git")
+    const worktreePath = path.join(root, "worktree-feature")
+    const sessionId = "feature-noop"
+
+    try {
+      await mkdir(projectRoot)
+      await git(["init", "-b", "main"], projectRoot)
+      await writeFile(path.join(projectRoot, "README.md"), "initial\n")
+      await git(["add", "."], projectRoot)
+      await git(["commit", "-m", "initial"], projectRoot)
+
+      await git(["init", "--bare", remotePath])
+      await git(["remote", "add", "origin", remotePath], projectRoot)
+      await git(["push", "-u", "origin", "main"], projectRoot)
+
+      const hookPath = path.join(remotePath, "hooks", "pre-receive")
+      await writeFile(hookPath, "#!/bin/sh\necho \"rejected by test pre-receive hook\" >&2\nexit 1\n")
+      await chmod(hookPath, 0o755)
+
+      // feature branch that is already contained in main
+      await git(["checkout", "-b", sessionId], projectRoot)
+      await writeFile(path.join(projectRoot, "feature.txt"), "feature\n")
+      await git(["add", "."], projectRoot)
+      await git(["commit", "-m", "feature"], projectRoot)
+      await git(["checkout", "main"], projectRoot)
+      await git(["merge", "--ff-only", sessionId], projectRoot)
+
+      await git(["worktree", "add", worktreePath, sessionId], projectRoot)
+
+      const { stdout: preRunShaStdout } = await git(["rev-parse", "main"], projectRoot)
+      const preRunSha = preRunShaStdout.trim()
+      const { stdout: remotePreShaStdout } = await git(["--git-dir", remotePath, "rev-parse", "refs/heads/main"])
+      const remotePreSha = remotePreShaStdout.trim()
+
+      setActiveProjectRoot(projectRoot)
+      await upsertAnalyticsSession({
+        sessionId,
+        skill: "bmad-dev-story",
+        model: "test-model",
+        status: "completed",
+        startedAt: "2026-01-01T00:00:00.000Z",
+        endedAt: null,
+        usage: null,
+        worktreePath,
+      })
+      await completeSession(sessionId, worktreePath)
+
+      const enabled = await apiRequest("PUT", "/api/project/git-automation", { enabled: true })
+      expect(enabled.json()).toMatchObject({ enabled: true })
+
+      const run = await apiRequest(
+        "POST",
+        `/api/session/${encodeURIComponent(sessionId)}/git-automation/run`
+      )
+      expect(run.statusCode).toBe(200)
+      const runBody = run.json()
+      expect(runBody).toMatchObject({ status: "failed" })
+      expect(String(runBody.error ?? "") + " " + String(runBody.summary ?? "")).not.toMatch(/rollback/i)
+
+      const { stdout: postMainShaStdout } = await git(["rev-parse", "main"], projectRoot)
+      expect(postMainShaStdout.trim()).toBe(preRunSha)
+
+      const { stdout: postRemoteShaStdout } = await git(["--git-dir", remotePath, "rev-parse", "refs/heads/main"])
+      expect(postRemoteShaStdout.trim()).toBe(remotePreSha)
+
+      const { stdout: worktrees } = await git(["worktree", "list", "--porcelain"], projectRoot)
+      expect(worktrees).toContain(worktreePath)
+
+      const { stdout: branches } = await git(["branch", "--list", sessionId], projectRoot)
+      expect(branches.trim()).not.toBe("")
+    } finally {
+      try {
+        await git(["worktree", "remove", "--force", worktreePath], projectRoot)
+      } catch {
+        // ignore
+      }
+      for (const [key, value] of Object.entries(previous)) {
+        if (value === undefined) delete (process.env as Record<string, string | undefined>)[key]
+        else (process.env as Record<string, string | undefined>)[key] = value
+      }
+    }
+  })
+})
+
+describe.skipIf(process.platform === "win32")("Git automation no-op merge reflog race", () => {
+  it("does not roll back when a concurrent commit lands during a no-op merge", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "bmad-git-noopreflog-"))
+    temporaryRoots.push(root)
+
+    const home = path.join(root, "home")
+    await mkdir(home, { recursive: true })
+    const gitConfigPath = path.join(home, ".gitconfig")
+    await writeFile(
+      gitConfigPath,
+      "[user]\n\tname = QA NoopReflog\n\temail = qa@example.com\n[protocol \"file\"]\n\tallow = always\n"
+    )
+
+    const previous = {
+      HOME: process.env.HOME,
+      XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME,
+      XDG_DATA_HOME: process.env.XDG_DATA_HOME,
+      GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL,
+      PATH: process.env.PATH,
+    }
+    process.env.HOME = home
+    process.env.XDG_CONFIG_HOME = path.join(home, ".config")
+    process.env.XDG_DATA_HOME = path.join(home, ".local", "share")
+    process.env.GIT_CONFIG_GLOBAL = gitConfigPath
+
+    const git = async (args: string[], cwd?: string) => {
+      const options: Record<string, unknown> = {}
+      if (cwd) options.cwd = cwd
+      const { stdout, stderr } = await execFileAsync("git", args, options)
+      return { stdout, stderr }
+    }
+
+    const projectRoot = path.join(root, "project")
+    const remotePath = path.join(root, "remote.git")
+    const worktreePath = path.join(root, "worktree-feature")
+    const sessionId = "feature-noopreflog"
+
+    try {
+      await mkdir(projectRoot)
+      await git(["init", "-b", "main"], projectRoot)
+      await writeFile(path.join(projectRoot, "README.md"), "initial\n")
+      await git(["add", "."], projectRoot)
+      await git(["commit", "-m", "initial"], projectRoot)
+
+      await git(["init", "--bare", remotePath])
+      await git(["remote", "add", "origin", remotePath], projectRoot)
+      await git(["push", "-u", "origin", "main"], projectRoot)
+
+      const hookPath = path.join(remotePath, "hooks", "pre-receive")
+      await writeFile(hookPath, "#!/bin/sh\necho \"rejected by test pre-receive hook\" >&2\nexit 1\n")
+      await chmod(hookPath, 0o755)
+
+      // feature branch that is already contained in main (no-op merge)
+      await git(["checkout", "-b", sessionId], projectRoot)
+      await writeFile(path.join(projectRoot, "feature.txt"), "feature\n")
+      await git(["add", "."], projectRoot)
+      await git(["commit", "-m", "feature"], projectRoot)
+      await git(["checkout", "main"], projectRoot)
+      await git(["merge", "--ff-only", sessionId], projectRoot)
+
+      await git(["worktree", "add", worktreePath, sessionId], projectRoot)
+
+      const { stdout: preRunShaStdout } = await git(["rev-parse", "main"], projectRoot)
+      const preRunSha = preRunShaStdout.trim()
+      const { stdout: remotePreShaStdout } = await git(["--git-dir", remotePath, "rev-parse", "refs/heads/main"])
+      const remotePreSha = remotePreShaStdout.trim()
+
+      const realGit = (await execFileAsync("which", ["git"])).stdout.trim()
+
+      const binDirectory = path.join(root, "git-shim-bin")
+      const markerFile = path.join(root, "merge-shim-done")
+      await mkdir(binDirectory)
+      const shimPath = path.join(binDirectory, "git")
+      await writeFile(
+        shimPath,
+        `#!/bin/sh\nif [ "$1" = "merge" ]; then\n  if [ ! -f "${markerFile}" ]; then\n    touch "${markerFile}"\n    printf 'concurrent-b\\n' > "${projectRoot}/b-file.txt"\n    "${realGit}" -C "${projectRoot}" add b-file.txt\n    env -u GIT_REFLOG_ACTION "${realGit}" -C "${projectRoot}" commit -m "concurrent B" >/dev/null 2>&1\n  fi\nfi\nexec "${realGit}" "$@"\n`
+      )
+      await chmod(shimPath, 0o755)
+
+      process.env.PATH = `${binDirectory}${path.delimiter}${process.env.PATH ?? ""}`
+
+      setActiveProjectRoot(projectRoot)
+      await upsertAnalyticsSession({
+        sessionId,
+        skill: "bmad-dev-story",
+        model: "test-model",
+        status: "completed",
+        startedAt: "2026-01-01T00:00:00.000Z",
+        endedAt: null,
+        usage: null,
+        worktreePath,
+      })
+      await completeSession(sessionId, worktreePath)
+
+      const enabled = await apiRequest("PUT", "/api/project/git-automation", { enabled: true })
+      expect(enabled.json()).toMatchObject({ enabled: true })
+
+      const run = await apiRequest(
+        "POST",
+        `/api/session/${encodeURIComponent(sessionId)}/git-automation/run`
+      )
+      expect(run.statusCode).toBe(200)
+      const runBody = run.json()
+      expect(runBody).toMatchObject({ status: "failed" })
+      const combined = String(runBody.error ?? "") + " " + String(runBody.summary ?? "")
+      expect(combined).toMatch(/rollback conflict/i)
+      expect(combined).toMatch(/latest main reflog entry is not this run's merge transition/i)
+
+      const { stdout: postMainShaStdout } = await git(["rev-parse", "main"], projectRoot)
+      const postMainSha = postMainShaStdout.trim()
+      expect(postMainSha).not.toBe(preRunSha)
+
+      const { stdout: bFile } = await git(["show", "HEAD:b-file.txt"], projectRoot)
+      expect(bFile.trim()).toBe("concurrent-b")
+
+      const { stdout: postRemoteShaStdout } = await git(["--git-dir", remotePath, "rev-parse", "refs/heads/main"])
+      expect(postRemoteShaStdout.trim()).toBe(remotePreSha)
+
+      const { stdout: worktrees } = await git(["worktree", "list", "--porcelain"], projectRoot)
+      expect(worktrees).toContain(worktreePath)
+
+      const { stdout: branches } = await git(["branch", "--list", sessionId], projectRoot)
+      expect(branches.trim()).not.toBe("")
+    } finally {
+      try {
+        await git(["worktree", "remove", "--force", worktreePath], projectRoot)
+      } catch {
+        // ignore
+      }
+      for (const [key, value] of Object.entries(previous)) {
+        if (value === undefined) delete (process.env as Record<string, string | undefined>)[key]
+        else (process.env as Record<string, string | undefined>)[key] = value
+      }
+    }
+  })
+})
