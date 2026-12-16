@@ -14,7 +14,7 @@ vi.mock("../analytics/index.ts", async () => {
   return {
     ...actual,
     upsertAnalyticsSession: async (update: unknown, projectPaths: unknown) => {
-      if (mockAnalyticsState.failDone && update?.gitAutomation?.status === "done") {
+      if (mockAnalyticsState.failDone && (update as { gitAutomation?: { status?: string } } | null)?.gitAutomation?.status === "done") {
         throw new Error("simulated post-push finalization write failure")
       }
       return (actual as { upsertAnalyticsSession: (u: unknown, p: unknown) => Promise<void> }).upsertAnalyticsSession(update, projectPaths)
@@ -652,8 +652,6 @@ describe.skipIf(process.platform === "win32")("Git automation post-push finaliza
 
       const { stdout: preRunShaStdout } = await git(["rev-parse", "main"], projectRoot)
       const preRunSha = preRunShaStdout.trim()
-      const { stdout: remotePreShaStdout } = await git(["--git-dir", remotePath, "rev-parse", "refs/heads/main"])
-      const remotePreSha = remotePreShaStdout.trim()
 
       setActiveProjectRoot(projectRoot)
       await upsertAnalyticsSession({
