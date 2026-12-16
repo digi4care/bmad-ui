@@ -1,5 +1,5 @@
 import { request as httpRequest } from "node:http"
-import { mkdtemp, rm, writeFile } from "node:fs/promises"
+import { mkdtemp, rm, symlink, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { tmpdir } from "node:os"
 import { URL } from "node:url"
@@ -161,6 +161,61 @@ describe("Vite development filesystem boundary", () => {
       expect(response.status).toBe(403)
     } finally {
       await rm(tempDir, { recursive: true, force: true })
+    }
+  })
+
+  it("rejects reading an outside file through an in-root symlink", async () => {
+    const appRoot = path.resolve(__dirname, "../../..")
+    const secretDir = await mkdtemp(path.join(tmpdir(), "bmad-ui-vite-symlink-secret-"))
+    let symlinkDir: string | undefined
+    let symlinkPath: string | undefined
+    let sentinel = ""
+    try {
+      const secretFile = path.join(secretDir, "secret.txt")
+      sentinel = `vite-symlink-escape-sentinel-${process.pid}-${Date.now()}`
+      await writeFile(secretFile, sentinel)
+
+      symlinkDir = await mkdtemp(path.join(appRoot, ".vite-symlink-escape-"))
+      symlinkPath = path.join(symlinkDir, "secret-link")
+      await symlink(secretFile, symlinkPath)
+
+      const { baseUrl } = await startVite()
+      const response = await rawRequest(baseUrl, {
+        path: `/@fs/${symlinkPath.replace(/\\/g, "/")}`,
+      })
+      expect(response.status).toBe(403)
+      expect(response.body).not.toContain(sentinel)
+    } finally {
+      if (symlinkDir) await rm(symlinkDir, { recursive: true, force: true })
+      await rm(secretDir, { recursive: true, force: true })
+    }
+  })
+
+  it("rejects reading an outside file through an in-root symlink via single-slash /@fs path", async () => {
+    const appRoot = path.resolve(__dirname, "../../..")
+    const secretDir = await mkdtemp(path.join(tmpdir(), "bmad-ui-vite-symlink-secret-"))
+    let symlinkDir: string | undefined
+    let symlinkPath: string | undefined
+    let sentinel = ""
+    try {
+      const secretFile = path.join(secretDir, "secret.txt")
+      sentinel = `vite-symlink-escape-sentinel-${process.pid}-${Date.now()}`
+      await writeFile(secretFile, sentinel)
+
+      symlinkDir = await mkdtemp(path.join(appRoot, ".vite-symlink-escape-"))
+      symlinkPath = path.join(symlinkDir, "secret-link")
+      await symlink(secretFile, symlinkPath)
+
+      const { baseUrl } = await startVite()
+      const singleSlashPath = symlinkPath.replace(/^\/+/, "").replace(/\\/g, "/")
+      const response = await rawRequest(baseUrl, {
+        path: `/@fs/${singleSlashPath}`,
+      })
+      expect(response.status).toBe(403)
+      expect(response.body).not.toContain(sentinel)
+    } finally {
+      if (symlinkDir) await rm(symlinkDir, { recursive: true, force: true })
+      await rm(secretDir, { recursive: true, force: true })
     }
   })
 })
