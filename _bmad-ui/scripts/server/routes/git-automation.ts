@@ -113,7 +113,8 @@ async function rollbackMainAfterFailedPush(
     }
 
     // Ref restored atomically. Sync index/worktree only if they still exactly match the
-    // merged commit (no concurrent user changes). Never reset/clean/stash.
+    // merged commit across the whole repository (projectRoot may be a subdirectory).
+    // Never reset/clean/stash.
     try {
       const [unstagedDiff, stagedDiff, untrackedOut] = await Promise.all([
         execFileAsync("git", ["diff", "--name-only", "--ignore-submodules", expectedCurrentSha, "--"], {
@@ -122,7 +123,7 @@ async function rollbackMainAfterFailedPush(
         execFileAsync("git", ["diff", "--cached", "--name-only", "--ignore-submodules", expectedCurrentSha, "--"], {
           cwd: projectRoot,
         }),
-        execFileAsync("git", ["ls-files", "--others", "--exclude-standard"], { cwd: projectRoot }),
+        execFileAsync("git", ["ls-files", "--others", "--exclude-standard", "--", ":/"], { cwd: projectRoot }),
       ])
       const worktreeMatchesMergeCommit =
         unstagedDiff.stdout.trim() === "" && stagedDiff.stdout.trim() === "" && untrackedOut.stdout.trim() === ""
@@ -134,7 +135,7 @@ async function rollbackMainAfterFailedPush(
         }
       }
 
-      await execFileAsync("git", ["restore", "--source=HEAD", "--staged", "--worktree", "--", "."], { cwd: projectRoot })
+      await execFileAsync("git", ["restore", "--source=HEAD", "--staged", "--worktree", "--", ":/"], { cwd: projectRoot })
     } catch {
       // Best-effort worktree sync; the local main ref has already been restored.
     }

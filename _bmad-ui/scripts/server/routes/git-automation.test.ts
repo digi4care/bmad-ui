@@ -429,10 +429,17 @@ describe.skipIf(process.platform === "win32")("Git automation rejected push roll
         `/api/session/${encodeURIComponent(sessionId)}/git-automation/run`
       )
       expect(run.statusCode).toBe(200)
-      expect(run.json()).toMatchObject({ status: "failed" })
+      const runBody = run.json()
+      expect(runBody).toMatchObject({ status: "failed" })
+      expect(String(runBody.summary ?? "")).toContain("Local main restored to pre-run SHA after rejected push.")
 
       const { stdout: postMainShaStdout } = await git(["rev-parse", "main"], projectRoot)
       expect(postMainShaStdout.trim()).toBe(preRunSha)
+
+      const { stdout: statusOut } = await git(["status", "--porcelain", "--untracked-files=all"], projectRoot)
+      expect(statusOut).toBe("")
+      await expect(readFile(path.join(projectRoot, "feature.txt"), "utf8")).rejects.toMatchObject({ code: "ENOENT" })
+      expect(await readFile(path.join(projectRoot, "README.md"), "utf8")).toBe("initial\n")
 
       const { stdout: postRemoteShaStdout } = await git(["--git-dir", remotePath, "rev-parse", "refs/heads/main"])
       expect(postRemoteShaStdout.trim()).toBe(remotePreSha)
@@ -454,10 +461,266 @@ describe.skipIf(process.platform === "win32")("Git automation rejected push roll
       }
     }
   })
+
+  it("restores main ref but skips worktree sync when local changes appear during rollback", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "bmad-git-rollback-dirty-"))
+    temporaryRoots.push(root)
+
+    const home = path.join(root, "home")
+    await mkdir(home, { recursive: true })
+    const gitConfigPath = path.join(home, ".gitconfig")
+    await writeFile(
+      gitConfigPath,
+      "[user]\n\tname = QA Dirty Rollback\n\temail = qa@example.com\n[protocol \"file\"]\n\tallow = always\n"
+    )
+
+    const previous = {
+      HOME: process.env.HOME,
+      XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME,
+      XDG_DATA_HOME: process.env.XDG_DATA_HOME,
+      GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL,
+      PATH: process.env.PATH,
+    }
+    process.env.HOME = home
+    process.env.XDG_CONFIG_HOME = path.join(home, ".config")
+    process.env.XDG_DATA_HOME = path.join(home, ".local", "share")
+    process.env.GIT_CONFIG_GLOBAL = gitConfigPath
+
+    const git = async (args: string[], cwd?: string) => {
+      const options: Record<string, unknown> = {}
+      if (cwd) options.cwd = cwd
+      const { stdout, stderr } = await execFileAsync("git", args, options)
+      return { stdout, stderr }
+    }
+
+    const projectRoot = path.join(root, "project")
+    const remotePath = path.join(root, "remote.git")
+    const worktreePath = path.join(root, "worktree-feature")
+    const sessionId = "feature-rollback-dirty"
+
+    try {
+      await mkdir(projectRoot)
+      await git(["init", "-b", "main"], projectRoot)
+      await writeFile(path.join(projectRoot, "README.md"), "initial\n")
+      await git(["add", "."], projectRoot)
+      await git(["commit", "-m", "initial"], projectRoot)
+
+      await git(["init", "--bare", remotePath])
+      await git(["remote", "add", "origin", remotePath], projectRoot)
+      await git(["push", "-u", "origin", "main"], projectRoot)
+
+      const hookPath = path.join(remotePath, "hooks", "pre-receive")
+      await writeFile(hookPath, "#!/bin/sh\necho \"rejected by test pre-receive hook\" >&2\nexit 1\n")
+      await chmod(hookPath, 0o755)
+
+      await git(["checkout", "-b", sessionId], projectRoot)
+      await writeFile(path.join(projectRoot, "feature.txt"), "feature\n")
+      await git(["add", "."], projectRoot)
+      await git(["commit", "-m", "feature"], projectRoot)
+      await git(["checkout", "main"], projectRoot)
+      await git(["worktree", "add", worktreePath, sessionId], projectRoot)
+
+      const { stdout: preRunShaStdout } = await git(["rev-parse", "main"], projectRoot)
+      const preRunSha = preRunShaStdout.trim()
+      const { stdout: remotePreShaStdout } = await git(["--git-dir", remotePath, "rev-parse", "refs/heads/main"])
+      const remotePreSha = remotePreShaStdout.trim()
+
+      // Simulate a concurrent local edit landing right after the rollback CAS update-ref.
+      const realGit = (await execFileAsync("which", ["git"])).stdout.trim()
+      const binDirectory = path.join(root, "git-shim-bin")
+      const markerFile = path.join(root, "rollback-shim-done")
+      await mkdir(binDirectory)
+      const shimPath = path.join(binDirectory, "git")
+      await writeFile(
+        shimPath,
+        `#!/bin/sh\nif [ "$1" = "update-ref" ] && [ "$4" = "refs/heads/main" ]; then\n  if [ ! -f "${markerFile}" ]; then\n    touch "${markerFile}"\n    "${realGit}" "$@" || exit $?\n    printf 'concurrent local edit\\n' > "${projectRoot}/README.md"\n    exit 0\n  fi\nfi\nexec "${realGit}" "$@"\n`
+      )
+      await chmod(shimPath, 0o755)
+
+      process.env.PATH = `${binDirectory}${path.delimiter}${previous.PATH ?? ""}`
+
+      setActiveProjectRoot(projectRoot)
+      await upsertAnalyticsSession({
+        sessionId,
+        skill: "bmad-dev-story",
+        model: "test-model",
+        status: "completed",
+        startedAt: "2026-01-01T00:00:00.000Z",
+        endedAt: null,
+        usage: null,
+        worktreePath,
+      })
+      await completeSession(sessionId, worktreePath)
+
+      const enabled = await apiRequest("PUT", "/api/project/git-automation", { enabled: true })
+      expect(enabled.json()).toMatchObject({ enabled: true })
+
+      const run = await apiRequest(
+        "POST",
+        `/api/session/${encodeURIComponent(sessionId)}/git-automation/run`
+      )
+      expect(run.statusCode).toBe(200)
+      const runBody = run.json()
+      expect(runBody).toMatchObject({ status: "failed", error: "Git automation failed." })
+      expect(String(runBody.summary ?? "")).toContain(
+        "Local main ref restored to pre-run SHA after rejected push; worktree sync skipped because local changes appeared."
+      )
+      await expect(readFile(markerFile, "utf8")).resolves.toBe("")
+
+      const { stdout: postMainShaStdout } = await git(["rev-parse", "main"], projectRoot)
+      expect(postMainShaStdout.trim()).toBe(preRunSha)
+
+      const { stdout: statusOut } = await git(["status", "--porcelain", "--untracked-files=all"], projectRoot)
+      expect(statusOut).not.toBe("")
+      expect(statusOut).toContain("README.md")
+      expect(await readFile(path.join(projectRoot, "README.md"), "utf8")).toBe("concurrent local edit\n")
+      expect(await readFile(path.join(projectRoot, "feature.txt"), "utf8")).toBe("feature\n")
+
+      const { stdout: postRemoteShaStdout } = await git(["--git-dir", remotePath, "rev-parse", "refs/heads/main"])
+      expect(postRemoteShaStdout.trim()).toBe(remotePreSha)
+
+      const { stdout: worktrees } = await git(["worktree", "list", "--porcelain"], projectRoot)
+      expect(worktrees).toContain(worktreePath)
+
+      const { stdout: branches } = await git(["branch", "--list", sessionId], projectRoot)
+      expect(branches.trim()).not.toBe("")
+    } finally {
+      try {
+        await git(["worktree", "remove", "--force", worktreePath], projectRoot)
+      } catch {
+        // ignore cleanup errors for temp fixture
+      }
+      for (const [key, value] of Object.entries(previous)) {
+        if (value === undefined) delete (process.env as Record<string, string | undefined>)[key]
+        else (process.env as Record<string, string | undefined>)[key] = value
+      }
+    }
+  })
+
+  it("restores and syncs the whole repository when the project root is a subdirectory", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "bmad-git-subdir-rollback-"))
+    temporaryRoots.push(root)
+
+    const home = path.join(root, "home")
+    await mkdir(home, { recursive: true })
+    const gitConfigPath = path.join(home, ".gitconfig")
+    await writeFile(
+      gitConfigPath,
+      "[user]\n\tname = QA Subdir Rollback\n\temail = qa@example.com\n[protocol \"file\"]\n\tallow = always\n"
+    )
+
+    const previous = {
+      HOME: process.env.HOME,
+      XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME,
+      XDG_DATA_HOME: process.env.XDG_DATA_HOME,
+      GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL,
+    }
+    process.env.HOME = home
+    process.env.XDG_CONFIG_HOME = path.join(home, ".config")
+    process.env.XDG_DATA_HOME = path.join(home, ".local", "share")
+    process.env.GIT_CONFIG_GLOBAL = gitConfigPath
+
+    const git = async (args: string[], cwd?: string) => {
+      const options: Record<string, unknown> = {}
+      if (cwd) options.cwd = cwd
+      const { stdout, stderr } = await execFileAsync("git", args, options)
+      return { stdout, stderr }
+    }
+
+    const repoRoot = path.join(root, "repo")
+    const projectRoot = path.join(repoRoot, "packages", "app")
+    const remotePath = path.join(root, "remote.git")
+    const worktreePath = path.join(root, "worktree-feature")
+    const sessionId = "feature-subdir-rollback"
+
+    try {
+      await mkdir(projectRoot, { recursive: true })
+      await git(["init", "-b", "main"], repoRoot)
+      await writeFile(path.join(repoRoot, "README.md"), "root initial\n")
+      await writeFile(path.join(projectRoot, "README.md"), "app initial\n")
+      await git(["add", "."], repoRoot)
+      await git(["commit", "-m", "initial"], repoRoot)
+
+      await git(["init", "--bare", remotePath])
+      await git(["remote", "add", "origin", remotePath], repoRoot)
+      await git(["push", "-u", "origin", "main"], repoRoot)
+
+      const hookPath = path.join(remotePath, "hooks", "pre-receive")
+      await writeFile(hookPath, "#!/bin/sh\necho \"rejected by test pre-receive hook\" >&2\nexit 1\n")
+      await chmod(hookPath, 0o755)
+
+      await git(["checkout", "-b", sessionId], repoRoot)
+      await writeFile(path.join(repoRoot, "outside-feature.txt"), "outside feature\n")
+      await writeFile(path.join(projectRoot, "feature.txt"), "app feature\n")
+      await git(["add", "."], repoRoot)
+      await git(["commit", "-m", "feature"], repoRoot)
+      await git(["checkout", "main"], repoRoot)
+      await git(["worktree", "add", worktreePath, sessionId], repoRoot)
+
+      const { stdout: preRunShaStdout } = await git(["rev-parse", "main"], repoRoot)
+      const preRunSha = preRunShaStdout.trim()
+      const { stdout: remotePreShaStdout } = await git(["--git-dir", remotePath, "rev-parse", "refs/heads/main"])
+      const remotePreSha = remotePreShaStdout.trim()
+
+      setActiveProjectRoot(projectRoot)
+      await upsertAnalyticsSession({
+        sessionId,
+        skill: "bmad-dev-story",
+        model: "test-model",
+        status: "completed",
+        startedAt: "2026-01-01T00:00:00.000Z",
+        endedAt: null,
+        usage: null,
+        worktreePath,
+      })
+      await completeSession(sessionId, worktreePath)
+
+      const enabled = await apiRequest("PUT", "/api/project/git-automation", { enabled: true })
+      expect(enabled.json()).toMatchObject({ enabled: true })
+
+      const run = await apiRequest(
+        "POST",
+        `/api/session/${encodeURIComponent(sessionId)}/git-automation/run`
+      )
+      expect(run.statusCode).toBe(200)
+      const runBody = run.json()
+      expect(runBody).toMatchObject({ status: "failed" })
+      expect(String(runBody.summary ?? "")).toContain("Local main restored to pre-run SHA after rejected push.")
+
+      const { stdout: postMainShaStdout } = await git(["rev-parse", "main"], repoRoot)
+      expect(postMainShaStdout.trim()).toBe(preRunSha)
+
+      const { stdout: repoStatus } = await git(["status", "--porcelain", "--untracked-files=all"], repoRoot)
+      expect(repoStatus).toBe("")
+      await expect(readFile(path.join(projectRoot, "feature.txt"), "utf8")).rejects.toMatchObject({ code: "ENOENT" })
+      await expect(readFile(path.join(repoRoot, "outside-feature.txt"), "utf8")).rejects.toMatchObject({ code: "ENOENT" })
+      expect(await readFile(path.join(repoRoot, "README.md"), "utf8")).toBe("root initial\n")
+      expect(await readFile(path.join(projectRoot, "README.md"), "utf8")).toBe("app initial\n")
+
+      const { stdout: postRemoteShaStdout } = await git(["--git-dir", remotePath, "rev-parse", "refs/heads/main"])
+      expect(postRemoteShaStdout.trim()).toBe(remotePreSha)
+
+      const { stdout: worktrees } = await git(["worktree", "list", "--porcelain"], repoRoot)
+      expect(worktrees).toContain(worktreePath)
+
+      const { stdout: branches } = await git(["branch", "--list", sessionId], repoRoot)
+      expect(branches.trim()).not.toBe("")
+    } finally {
+      try {
+        await git(["worktree", "remove", "--force", worktreePath], repoRoot)
+      } catch {
+        // ignore cleanup errors for temp fixture
+      }
+      for (const [key, value] of Object.entries(previous)) {
+        if (value === undefined) delete (process.env as Record<string, string | undefined>)[key]
+        else (process.env as Record<string, string | undefined>)[key] = value
+      }
+    }
+  })
 })
 
 describe.skipIf(process.platform === "win32")("Git automation absorbed concurrent main protection", () => {
-  it("aborts before merge when local main advances after fetch", async () => {
+  it("refuses rollback when the rejected-push merge absorbs a concurrent main commit", async () => {
     const root = await mkdtemp(path.join(tmpdir(), "bmad-git-absorbed-"))
     temporaryRoots.push(root)
 
@@ -499,8 +762,6 @@ describe.skipIf(process.platform === "win32")("Git automation absorbed concurren
       await writeFile(path.join(projectRoot, "README.md"), "initial\n")
       await git(["add", "."], projectRoot)
       await git(["commit", "-m", "initial"], projectRoot)
-      const { stdout: initialShaOut } = await git(["rev-parse", "main"], projectRoot)
-      const initialSha = initialShaOut.trim()
 
       await git(["init", "--bare", remotePath])
       await git(["remote", "add", "origin", remotePath], projectRoot)
@@ -516,31 +777,28 @@ describe.skipIf(process.platform === "win32")("Git automation absorbed concurren
       await git(["add", "."], projectRoot)
       await git(["commit", "-m", "feature"], projectRoot)
       await git(["checkout", "main"], projectRoot)
-
-      // concurrent commit on main (absorbed by merge)
-      await writeFile(path.join(projectRoot, "concurrent.txt"), "concurrent\n")
-      await git(["add", "."], projectRoot)
-      await git(["commit", "-m", "concurrent"], projectRoot)
-      const { stdout: concurrentShaOut } = await git(["rev-parse", "main"], projectRoot)
-      const concurrentSha = concurrentShaOut.trim()
-
       await git(["worktree", "add", worktreePath, sessionId], projectRoot)
+
+      const { stdout: preRunShaStdout } = await git(["rev-parse", "main"], projectRoot)
+      const preRunSha = preRunShaStdout.trim()
+      const { stdout: remotePreShaStdout } = await git(["--git-dir", remotePath, "rev-parse", "refs/heads/main"])
+      const remotePreSha = remotePreShaStdout.trim()
 
       const realGit = (await execFileAsync("which", ["git"])).stdout.trim()
 
-      // shim: first `git rev-parse main` returns stale (pre-concurrent) SHA
+      // Shim `git merge` so a concurrent commit lands on main right before this run's merge,
+      // making the merge absorb a commit that `preMergeSha` did not observe.
       const binDirectory = path.join(root, "git-shim-bin")
-      const counterFile = path.join(root, "revparse-counter")
+      const markerFile = path.join(root, "merge-shim-done")
       await mkdir(binDirectory)
       const shimPath = path.join(binDirectory, "git")
       await writeFile(
         shimPath,
-        `#!/bin/sh\nif [ "$1" = "rev-parse" ] && [ "$2" = "main" ] && [ -z "$3" ]; then\n  if [ ! -f "${counterFile}" ]; then echo 0 > "${counterFile}"; fi\n  n=$(cat "${counterFile}")\n  if [ "$n" = "0" ]; then echo 1 > "${counterFile}"; echo "${initialSha}"; exit 0; fi\nfi\nexec "${realGit}" "$@"\n`
+        `#!/bin/sh\nif [ "$1" = "merge" ]; then\n  if [ ! -f "${markerFile}" ]; then\n    touch "${markerFile}"\n    printf 'concurrent\\n' > "${projectRoot}/concurrent.txt"\n    "${realGit}" -C "${projectRoot}" add concurrent.txt\n    env -u GIT_REFLOG_ACTION "${realGit}" -C "${projectRoot}" commit -m "concurrent" >/dev/null 2>&1\n  fi\nfi\nexec "${realGit}" "$@"\n`
       )
       await chmod(shimPath, 0o755)
 
-      const originalPath = process.env.PATH
-      process.env.PATH = `${binDirectory}${path.delimiter}${originalPath ?? ""}`
+      process.env.PATH = `${binDirectory}${path.delimiter}${previous.PATH ?? ""}`
 
       setActiveProjectRoot(projectRoot)
       await upsertAnalyticsSession({
@@ -565,22 +823,28 @@ describe.skipIf(process.platform === "win32")("Git automation absorbed concurren
       expect(run.statusCode).toBe(200)
       const runBody = run.json()
       expect(runBody).toMatchObject({ status: "failed" })
-      expect(String(runBody.error ?? "") + " " + String(runBody.summary ?? "")).toMatch(/local main moved before merge/i)
+      const combined = String(runBody.error ?? "") + " " + String(runBody.summary ?? "")
+      expect(combined).toMatch(/rollback conflict/i)
+      expect(combined).toMatch(/latest main reflog entry is not this run's merge transition/i)
 
       const { stdout: postMainShaStdout } = await git(["rev-parse", "main"], projectRoot)
       const postMainSha = postMainShaStdout.trim()
-      // aborted before merge: local main remains at concurrent commit
-      expect(postMainSha).toBe(concurrentSha)
+      // Rollback refused: local main stays at the merge commit that absorbed the concurrent commit.
+      expect(postMainSha).not.toBe(preRunSha)
+      expect((await git(["show", "HEAD:concurrent.txt"], projectRoot)).stdout.trim()).toBe("concurrent")
+      expect((await git(["show", "HEAD:feature.txt"], projectRoot)).stdout.trim()).toBe("feature")
+
+      const { stdout: statusOut } = await git(["status", "--porcelain", "--untracked-files=all"], projectRoot)
+      expect(statusOut).toBe("")
 
       const { stdout: postRemoteShaStdout } = await git(["--git-dir", remotePath, "rev-parse", "refs/heads/main"])
-      expect(postRemoteShaStdout.trim()).toBe(initialSha)
+      expect(postRemoteShaStdout.trim()).toBe(remotePreSha)
 
       const { stdout: worktrees } = await git(["worktree", "list", "--porcelain"], projectRoot)
       expect(worktrees).toContain(worktreePath)
 
       const { stdout: branches } = await git(["branch", "--list", sessionId], projectRoot)
       expect(branches.trim()).not.toBe("")
-
     } finally {
       try {
         await git(["worktree", "remove", "--force", worktreePath], projectRoot)
