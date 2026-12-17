@@ -28,12 +28,102 @@ minimumReleaseAgeExclude:
   - 'seroval-plugins@1.8.1'
   - 'seroval@1.8.5'
   - 'vite@8.4.1'
+  - '@oxfmt/binding-android-arm-eabi@0.83.0'
+  - '@oxfmt/binding-android-arm64@0.83.0'
+  - '@oxfmt/binding-darwin-arm64@0.83.0'
+  - '@oxfmt/binding-darwin-x64@0.83.0'
+  - '@oxfmt/binding-freebsd-x64@0.83.0'
+  - '@oxfmt/binding-linux-arm-gnueabihf@0.83.0'
+  - '@oxfmt/binding-linux-arm-musleabihf@0.83.0'
+  - '@oxfmt/binding-linux-arm64-gnu@0.83.0'
+  - '@oxfmt/binding-linux-arm64-musl@0.83.0'
+  - '@oxfmt/binding-linux-ppc64-gnu@0.83.0'
+  - '@oxfmt/binding-linux-riscv64-gnu@0.83.0'
+  - '@oxfmt/binding-linux-riscv64-musl@0.83.0'
+  - '@oxfmt/binding-linux-s390x-gnu@0.83.0'
+  - '@oxfmt/binding-linux-x64-gnu@0.83.0'
+  - '@oxfmt/binding-linux-x64-musl@0.83.0'
+  - '@oxfmt/binding-openharmony-arm64@0.83.0'
+  - '@oxfmt/binding-win32-arm64-msvc@0.83.0'
+  - '@oxfmt/binding-win32-ia32-msvc@0.83.0'
+  - '@oxfmt/binding-win32-x64-msvc@0.83.0'
+  - '@oxlint/binding-android-arm-eabi@1.98.0'
+  - '@oxlint/binding-android-arm64@1.98.0'
+  - '@oxlint/binding-darwin-arm64@1.98.0'
+  - '@oxlint/binding-darwin-x64@1.98.0'
+  - '@oxlint/binding-freebsd-x64@1.98.0'
+  - '@oxlint/binding-linux-arm-gnueabihf@1.98.0'
+  - '@oxlint/binding-linux-arm-musleabihf@1.98.0'
+  - '@oxlint/binding-linux-arm64-gnu@1.98.0'
+  - '@oxlint/binding-linux-arm64-musl@1.98.0'
+  - '@oxlint/binding-linux-ppc64-gnu@1.98.0'
+  - '@oxlint/binding-linux-riscv64-gnu@1.98.0'
+  - '@oxlint/binding-linux-riscv64-musl@1.98.0'
+  - '@oxlint/binding-linux-s390x-gnu@1.98.0'
+  - '@oxlint/binding-linux-x64-gnu@1.98.0'
+  - '@oxlint/binding-linux-x64-musl@1.98.0'
+  - '@oxlint/binding-openharmony-arm64@1.98.0'
+  - '@oxlint/binding-win32-arm64-msvc@1.98.0'
+  - '@oxlint/binding-win32-ia32-msvc@1.98.0'
+  - '@oxlint/binding-win32-x64-msvc@1.98.0'
+  - '@oxlint/plugins@1.98.0'
+  - '@tsrs/darwin-arm64@7.1.0-rc.5'
+  - '@tsrs/darwin-x64@7.1.0-rc.5'
+  - '@tsrs/linux-arm64-gnu@7.1.0-rc.5'
+  - '@tsrs/linux-arm64-musl@7.1.0-rc.5'
+  - '@tsrs/linux-x64-gnu@7.1.0-rc.5'
+  - '@tsrs/linux-x64-musl@7.1.0-rc.5'
+  - '@tsrs/win32-arm64@7.1.0-rc.5'
+  - '@tsrs/win32-x64@7.1.0-rc.5'
+  - '@vitest/browser-preview@5.1.2'
+  - '@vitest/browser@5.1.2'
+  - '@vitest/mocker@5.1.2'
+  - '@vitest/pretty-format@5.1.2'
+  - '@vitest/snapshot@5.1.2'
+  - '@vitest/spy@5.1.2'
+  - '@vitest/ui@5.1.2'
+  - '@vitest/utils@5.1.2'
+  - '@voidzero-dev/vite-plus-core@8.4.4000'
+  - '@voidzero-dev/vite-plus-darwin-arm64@1.11.0'
+  - '@voidzero-dev/vite-plus-darwin-x64@1.11.0'
+  - '@voidzero-dev/vite-plus-linux-arm64-gnu@1.11.0'
+  - '@voidzero-dev/vite-plus-linux-arm64-musl@1.11.0'
+  - '@voidzero-dev/vite-plus-linux-x64-gnu@1.11.0'
+  - '@voidzero-dev/vite-plus-linux-x64-musl@1.11.0'
+  - '@voidzero-dev/vite-plus-win32-arm64-msvc@1.11.0'
+  - '@voidzero-dev/vite-plus-win32-x64-msvc@1.11.0'
+  - 'oxfmt@0.83.0'
+  - 'oxlint@1.98.0'
+  - 'tsrs@7.1.0-rc.5'
+  - 'vite-plus@1.11.0'
+  - 'vitest@5.1.2'
 permissions:
+  '@tanstack/oracles':
+    skills:
+      [
+        oracles-design,
+        oracles-evaluate-review,
+        oracles-explore,
+        oracles-review,
+        oracles-setup
+      ]
   '@tanstack/react-router':
-    skills: [migrate-from-react-router, react-router, router-query]
+    skills: [ migrate-from-react-router, react-router, router-query ]
   cpu-features:
     build: true
+  fallow:
+    skills: [ fallow, fallow-setup ]
   protobufjs:
     build: true
   ssh2:
     build: true
+skills:
+  dirs:
+    - .agents/skills
+catalog:
+  vite: npm:@voidzero-dev/vite-plus-core@8.4.4000
+  vitest: 5.1.2
+  vite-plus: 1.11.0
+overrides:
+  vite@*: 'catalog:'
+  vitest@*: 'catalog:'

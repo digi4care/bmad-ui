@@ -15,7 +15,7 @@ export default defineConfig({
     baseURL: `http://127.0.0.1:${WEB_SERVER_PORT}`,
   },
   webServer: {
-    command: `pnpm exec vite --host 127.0.0.1 --port ${WEB_SERVER_PORT} --strictPort${GLOBAL_APP_MODE_ARGUMENT}`,
+    command: `pnpm exec vp dev --host 127.0.0.1 --port ${WEB_SERVER_PORT} --strictPort${GLOBAL_APP_MODE_ARGUMENT}`,
     port: WEB_SERVER_PORT,
     reuseExistingServer: false,
     gracefulShutdown: {

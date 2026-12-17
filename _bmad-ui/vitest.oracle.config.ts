@@ -1,4 +1,4 @@
-import { defineConfig } from "vitest/config"
+import { defineConfig } from "vite-plus";
 
 export default defineConfig({
   test: {
@@ -7,4 +7,4 @@ export default defineConfig({
       "tests/oracles/acp-permission-lifecycle.oracle.test.ts",
     ],
   },
-})
+});

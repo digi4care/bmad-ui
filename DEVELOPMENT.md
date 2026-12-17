@@ -5,7 +5,7 @@ This guide covers local development for BMAD UI. No secrets or environment varia
 ## Prerequisites
 
 - **Node.js 24.x or 26+** — see `_bmad-ui/.nvmrc` and the `engines` field in `_bmad-ui/package.json`
-- **pnpm 12.26.0** — pinned by `_bmad-ui/package.json`; enable Corepack with `corepack enable`
+- **pnpm 12.29.0** — pinned by `_bmad-ui/package.json`; enable Corepack with `corepack enable`
 
 The repository root has a `package.json` for the published installer package. The app's own `package.json` and `pnpm-lock.yaml` are in `_bmad-ui/`; app commands and dependency management run there.
 
@@ -41,7 +41,7 @@ All commands run from `_bmad-ui`:
 
 End-to-end tests require Docker. When `pnpm run check:e2e` runs, Node.js Testcontainers builds and runs the runner image from `_bmad-ui/scripts/playwright-image/Dockerfile`; the runner installs app dependencies inside the container with pnpm and the frozen lockfile. No separate image build is needed, and no host browser binaries or system dependencies need to be installed.
 
-The image derives from the pinned Playwright 1.65.2 Noble image and includes `build-essential` and Python. It bundles Node.js v24.24.0 from the official tarball with architecture-specific SHA-256 verification so native dependencies can compile inside the container.
+The runner installs `@playwright/test` 1.66.0 from the lockfile and builds the image tagged `bmad-ui-playwright:v1.66.0-noble` from `_bmad-ui/scripts/playwright-image/Dockerfile`, which derives from the pinned `mcr.microsoft.com/playwright:v1.66.0-noble` base image. The image includes `build-essential` and Python. It bundles Node.js v24.24.0 from the official tarball with architecture-specific SHA-256 verification so native dependencies can compile inside the container.
 
 ## Testing
 
@@ -64,7 +64,7 @@ Run the full gate before every commit:
 pnpm run check
 ```
 
-CI enforces the same checks. Code style conventions:
+CI enforces the same checks, and `pnpm run check` is the project verification gate. Vite+ (`vp`) provides the dev server (`vp dev`), build (`vp build`), preview (`vp preview`), and Vitest runner (`vp test`), while Biome (`_bmad-ui/biome.json`) enforces lint and formatting on `_bmad-ui/src/` through `pnpm run check:lint` (`biome check src/`). In `_bmad-ui/vite.config.ts`, `check: { fmt: false, lint: false }` disables the fmt and lint steps of `vp check`, and `lint.options.typeAware` and `lint.options.typeCheck` are not enabled, so `vp check` does not run Biome or type checks — use `pnpm run check` for full validation. Standalone `vp fmt` and `vp lint` still run with Vite+ defaults and do not match Biome. Code style conventions:
 
 - Use `@/*` path aliases for imports
 - Use `Number.isNaN()`, `Number.parseInt()`, `Number.parseFloat()`

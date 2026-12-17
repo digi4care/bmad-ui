@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync, mkdirSync, symlinkSync, readdirSync
 import { randomUUID } from "node:crypto"
 import os from "node:os"
 import path from "node:path"
-import { describe, expect, it } from "vitest"
+import { describe, expect, it } from "vite-plus/test"
 import { build } from "vite"
 
 const viteConfig = path.resolve(__dirname, "vite.config.ts")
