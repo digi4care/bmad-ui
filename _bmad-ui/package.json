@@ -20,7 +20,8 @@
     "check:types": "tsc --noEmit",
     "check:tests": "vp test run --passWithNoTests && node --test scripts/server/runtime/sessions.lifecycle.node-test.mjs",
     "check:oracles": "oracle-gaps --package . --source src/lib/story-selection.ts,scripts/server/acp-session-manager.ts,scripts/server/routes/acp-sessions.ts --config vitest.oracle.config.ts --seed 1776 --sample 50",
-    "check:e2e": "node scripts/check-e2e.mjs"
+    "check:e2e": "node scripts/check-e2e.mjs",
+    "test:e2e:acp-omp": "node scripts/run-acp-omp-provider-testcontainers.mjs"
   },
   "dependencies": {
     "@agentclientprotocol/sdk": "2.12.1",

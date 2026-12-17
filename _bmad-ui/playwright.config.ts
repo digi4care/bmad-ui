@@ -9,6 +9,7 @@ const GLOBAL_APP_MODE_ARGUMENT =
 export default defineConfig({
   testDir: "./tests",
   testMatch: "**/*.spec.ts",
+  testIgnore: ["**/acp-omp-provider.spec.ts"],
   timeout: TEST_TIMEOUT_MS,
   outputDir: "test-results",
   use: {
