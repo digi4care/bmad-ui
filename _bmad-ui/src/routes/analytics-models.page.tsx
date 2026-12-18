@@ -1,4 +1,5 @@
 import { Link } from "@tanstack/react-router"
+
 import type { TokenUsage } from "../types"
 import { formatNumber } from "./analytics-format"
 import { AnalyticsCostBanner, UsageBar, UsageCell, useAnalyticsData } from "./analytics-utils"

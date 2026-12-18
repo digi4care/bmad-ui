@@ -2,7 +2,9 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { createRouter, RouterProvider } from "@tanstack/react-router"
 import React from "react"
 import ReactDOM from "react-dom/client"
+
 import { routeTree } from "./routes/route-tree"
+
 import "./styles.css"
 
 const queryClient = new QueryClient()

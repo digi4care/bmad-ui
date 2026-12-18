@@ -4,7 +4,7 @@ import http from "node:http"
 import os from "node:os"
 import path from "node:path"
 import { URL } from "node:url"
-import { afterEach, describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it } from "vite-plus/test"
 import { preview } from "vite"
 
 const previewServers: { close: () => Promise<void> }[] = []

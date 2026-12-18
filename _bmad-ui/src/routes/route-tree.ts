@@ -23,9 +23,9 @@ import { settingsRoute } from "./settings"
 import { setupRoute } from "./setup"
 import { storyDetailRoute } from "./story.$storyId"
 import { workflowLayoutRoute } from "./workflow"
+import { workflowIndexRoute } from "./workflow-index"
 import { workflowPhaseRoute } from "./workflow.$phaseId"
 import { workflowStepDetailRoute } from "./workflow.$phaseId.$stepId"
-import { workflowIndexRoute } from "./workflow-index"
 
 export const routeTree = rootRoute.addChildren([
   homeRoute,

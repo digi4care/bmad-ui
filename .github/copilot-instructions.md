@@ -22,7 +22,7 @@ Load `_bmad-output/project-context.md` before making any code changes. It contai
 - **React** 19.3.1 + **Vite** 8.4.1 + **TypeScript** 7.0.2
 - **TanStack Router** — manual route tree registration in `src/routes/route-tree.ts`
 - **Tailwind CSS** 4.3.5 via the Vite plugin
-- **Biome** linter (NOT ESLint/Prettier)
+- **Vite+** (Oxlint + Oxfmt) for linting and formatting (NOT ESLint/Prettier)
 
 ## Design System — Critical Rules
 
@@ -72,7 +72,7 @@ var(--status-backlog)  /* #6b7280 */
 
 - Named functions (not arrow function consts) for components
 - `import type { ... }` for type-only imports
-- `Number.isNaN()`, `Number.parseInt()`, `Number.parseFloat()` — Biome enforces
+- `Number.isNaN()`, `Number.parseInt()`, `Number.parseFloat()` — enforced by Oxlint
 - Magic numbers as named `const` at top of file
 - No default exports
 
@@ -80,7 +80,7 @@ var(--status-backlog)  /* #6b7280 */
 
 ```bash
 cd _bmad-ui
-pnpm run check    # lint + types + tests + build
+pnpm run check    # lint/format + types + tests + build
 ```
 
 ## Git and PR Safety

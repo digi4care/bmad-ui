@@ -5,7 +5,7 @@ This guide covers local development for BMAD UI. No secrets or environment varia
 ## Prerequisites
 
 - **Node.js 24.x or 26+** — see `_bmad-ui/.nvmrc` and the `engines` field in `_bmad-ui/package.json`
-- **pnpm 12.26.0** — pinned by `_bmad-ui/package.json`; enable Corepack with `corepack enable`
+- **pnpm 12.29.0** — pinned by `_bmad-ui/package.json`; enable Corepack with `corepack enable`
 
 The repository root has a `package.json` for the published installer package. The app's own `package.json` and `pnpm-lock.yaml` are in `_bmad-ui/`; app commands and dependency management run there.
 
@@ -33,15 +33,15 @@ All commands run from `_bmad-ui`:
 | `pnpm dev` | Start the Vite dev server |
 | `pnpm build` | Type-check and production build |
 | `pnpm preview` | Preview the production build locally |
-| `pnpm run check` | Full quality gate: lint + types + tests + build |
-| `pnpm run check:lint` | Biome linting and formatting checks |
+| `pnpm run check` | Full quality gate: lint/format + types + tests + build |
+| `pnpm run check:lint` | Lint and formatting checks via Vite+ (Oxlint and Oxfmt) |
 | `pnpm run check:types` | TypeScript type check |
 | `pnpm run check:tests` | Vitest + Node session-lifecycle tests |
 | `pnpm run check:e2e` | Playwright end-to-end tests, run in a pinned Playwright container through Node.js Testcontainers |
 
 End-to-end tests require Docker. When `pnpm run check:e2e` runs, Node.js Testcontainers builds and runs the runner image from `_bmad-ui/scripts/playwright-image/Dockerfile`; the runner installs app dependencies inside the container with pnpm and the frozen lockfile. No separate image build is needed, and no host browser binaries or system dependencies need to be installed.
 
-The image derives from the pinned Playwright 1.65.2 Noble image and includes `build-essential` and Python. It bundles Node.js v24.24.0 from the official tarball with architecture-specific SHA-256 verification so native dependencies can compile inside the container.
+The runner installs `@playwright/test` 1.66.0 from the lockfile and builds the image tagged `bmad-ui-playwright:v1.66.0-noble` from `_bmad-ui/scripts/playwright-image/Dockerfile`, which derives from the pinned `mcr.microsoft.com/playwright:v1.66.0-noble` base image. The image includes `build-essential` and Python. It bundles Node.js v24.24.0 from the official tarball with architecture-specific SHA-256 verification so native dependencies can compile inside the container.
 
 ## Testing
 
@@ -64,7 +64,7 @@ Run the full gate before every commit:
 pnpm run check
 ```
 
-CI enforces the same checks. Code style conventions:
+CI enforces the same checks, and `pnpm run check` is the project verification gate. Vite+ (`vp`) provides the dev server (`vp dev`), build (`vp build`), preview (`vp preview`), and Vitest runner (`vp test`), and enforces linting and formatting with Oxlint and Oxfmt through `pnpm run check:lint`. Lint and format rules live in the `lint` and `fmt` blocks of `_bmad-ui/vite.config.ts`. From `_bmad-ui`, run `pnpm exec vp lint` and `pnpm exec vp fmt --check` to run Oxlint and Oxfmt directly (`pnpm exec vp lint --fix` and `pnpm exec vp fmt` apply fixes). `vp check` runs the Vite+ format, lint, and type-check steps configured in `_bmad-ui/vite.config.ts` (`check` block and `lint.options.typeAware`/`typeCheck`); use `pnpm run check` for full project validation. Formatting uses 2-space indentation, a 100-character line width, double quotes, semicolons as needed, and ES5 trailing commas. Code style conventions:
 
 - Use `@/*` path aliases for imports
 - Use `Number.isNaN()`, `Number.parseInt()`, `Number.parseFloat()`
@@ -134,7 +134,7 @@ Review the regenerated JSON files before committing them.
 
 1. Open the repository root in VS Code
 2. When prompted, click **Install All** to install recommended extensions (`.vscode/extensions.json`)
-3. Ensure the Biome extension is active — it provides inline lint errors and format-on-save
+3. Ensure the Oxc extension (`oxc.oxc-vscode`, included in the Vite Plus Extension Pack `VoidZero.vite-plus-extension-pack`) is active — it provides inline lint errors and format-on-save
 
 If not prompted, run **Extensions: Show Recommended Extensions** from the Command Palette (`Cmd+Shift+P`).
 
@@ -152,9 +152,9 @@ Run app development and quality-check commands from `_bmad-ui`, where the app `p
 
 The default port is 5173. If occupied, Vite tries 5174, 5175, etc. — check the terminal output for the actual URL.
 
-### Biome not formatting on save
+### Oxc not formatting on save
 
-Confirm the `biomejs.biome` extension is installed and active, and check the status bar for the active formatter. Run `pnpm run check:lint` in the terminal to see all Biome issues.
+Confirm the `oxc.oxc-vscode` extension (part of the Vite Plus Extension Pack) is installed and active, and check the status bar for the active formatter. Run `pnpm run check:lint` in the terminal to see all lint and formatting issues.
 
 ### TypeScript path aliases not resolving in editor
 

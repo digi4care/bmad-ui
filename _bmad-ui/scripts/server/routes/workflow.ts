@@ -427,7 +427,7 @@ export async function handleWorkflowRoutes(
       const customPrompt = rawPrompt
         ? rawPrompt
             .slice(0, MAX_CUSTOM_PROMPT_LENGTH)
-            // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control char strip
+            // oxlint-disable-next-line eslint/no-control-regex -- intentional control char strip
             .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, "")
         : null
 

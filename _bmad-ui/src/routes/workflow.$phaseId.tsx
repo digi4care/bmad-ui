@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { createRoute, Link, useNavigate, useParams } from "@tanstack/react-router"
 import { useCallback, useMemo, useState } from "react"
+
 import type { WorkflowPhase, WorkflowStep } from "../app"
 import { detectWorkflowStatus, StatusBadge } from "../app"
 import { apiFetch } from "../lib/api"
@@ -86,7 +87,7 @@ function WorkflowPhaseDetailPage() {
             params: { sessionId: result.sessionId },
           })
         }
-      } catch (_err) {
+      } catch {
         // ignore — server logs the error
       } finally {
         setPendingSkill(null)
@@ -108,7 +109,7 @@ function WorkflowPhaseDetailPage() {
           throw new Error(`skip request failed: ${response.status}`)
         }
         void queryClient.invalidateQueries({ queryKey: ["overview"] })
-      } catch (_err) {
+      } catch {
         // ignore — server logs the error
       } finally {
         setPendingSkip(null)
@@ -130,7 +131,7 @@ function WorkflowPhaseDetailPage() {
           throw new Error(`unskip request failed: ${response.status}`)
         }
         void queryClient.invalidateQueries({ queryKey: ["overview"] })
-      } catch (_err) {
+      } catch {
         // ignore — server logs the error
       } finally {
         setPendingSkip(null)

@@ -1,28 +1,28 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
-import os from "node:os"
-import path from "node:path"
-import { afterEach, describe, expect, it } from "vitest"
-import { getProjectPaths } from "../paths.ts"
-import { getActiveProjectRoot, setActiveProjectRoot } from "../project-context.ts"
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vite-plus/test";
+import { getProjectPaths } from "../paths.ts";
+import { getActiveProjectRoot, setActiveProjectRoot } from "../project-context.ts";
 import {
   backfillAnalyticsStore,
   getAnalyticsStorePath,
   persistAnalyticsStore,
   readAnalyticsStore,
   upsertAnalyticsSession,
-} from "./store.ts"
+} from "./store.ts";
 
-const originalRoot = getActiveProjectRoot()
-const originalXdgDataHome = process.env.XDG_DATA_HOME
-let tempDirectory: string | null = null
+const originalRoot = getActiveProjectRoot();
+const originalXdgDataHome = process.env.XDG_DATA_HOME;
+let tempDirectory: string | null = null;
 
 afterEach(async () => {
-  setActiveProjectRoot(originalRoot)
-  if (originalXdgDataHome === undefined) delete process.env.XDG_DATA_HOME
-  else process.env.XDG_DATA_HOME = originalXdgDataHome
-  if (tempDirectory) await rm(tempDirectory, { recursive: true, force: true })
-  tempDirectory = null
-})
+  setActiveProjectRoot(originalRoot);
+  if (originalXdgDataHome === undefined) delete process.env.XDG_DATA_HOME;
+  else process.env.XDG_DATA_HOME = originalXdgDataHome;
+  if (tempDirectory) await rm(tempDirectory, { recursive: true, force: true });
+  tempDirectory = null;
+});
 
 function costing(source: string) {
   return {
@@ -42,18 +42,18 @@ function costing(source: string) {
       fromTokens: null,
       totalWithKnownRates: null,
     },
-  }
+  };
 }
 
 describe("analytics persistence migration", () => {
   it("merges legacy project sessions read-only with the OS-backed store", async () => {
-    tempDirectory = await mkdtemp(path.join(os.tmpdir(), "bmad-analytics-"))
-    const projectRoot = path.join(tempDirectory, "project")
-    process.env.XDG_DATA_HOME = path.join(tempDirectory, "user-data")
-    setActiveProjectRoot(projectRoot)
+    tempDirectory = await mkdtemp(path.join(os.tmpdir(), "bmad-analytics-"));
+    const projectRoot = path.join(tempDirectory, "project");
+    process.env.XDG_DATA_HOME = path.join(tempDirectory, "user-data");
+    setActiveProjectRoot(projectRoot);
 
-    const legacyPath = path.join(projectRoot, "_bmad-ui", "agents", "agent-sessions.json")
-    await mkdir(path.dirname(legacyPath), { recursive: true })
+    const legacyPath = path.join(projectRoot, "_bmad-ui", "agents", "agent-sessions.json");
+    await mkdir(path.dirname(legacyPath), { recursive: true });
     const legacyRaw = JSON.stringify({
       costing: costing("legacy"),
       sessions: {
@@ -79,16 +79,16 @@ describe("analytics persistence migration", () => {
           start_date: "2024-01-03T00:00:00.000Z",
         },
       },
-    })
-    await writeFile(legacyPath, legacyRaw)
+    });
+    await writeFile(legacyPath, legacyRaw);
 
-    const legacyStore = await readAnalyticsStore()
-    expect(legacyStore.costing?.copilotBilling.source).toBe("legacy")
+    const legacyStore = await readAnalyticsStore();
+    expect(legacyStore.costing?.copilotBilling.source).toBe("legacy");
     expect(legacyStore.sessions["legacy-unavailable"]).toMatchObject({
       sessionId: "legacy-unavailable",
       model: "Unavailable",
       usage: null,
-    })
+    });
 
     await persistAnalyticsStore({
       costing: costing("current"),
@@ -116,29 +116,29 @@ describe("analytics persistence migration", () => {
           usage: { requests: 1, tokensIn: 3, tokensOut: 4, tokensCached: 0, totalTokens: 7 },
         },
       },
-    })
+    });
 
-    const merged = await readAnalyticsStore()
+    const merged = await readAnalyticsStore();
     expect(Object.keys(merged.sessions).sort()).toEqual([
       "current",
       "legacy",
       "legacy-unavailable",
       "shared",
-    ])
-    expect(merged.sessions.shared?.model).toBe("new-model")
-    expect(merged.costing?.copilotBilling.source).toBe("current")
-    expect(await readFile(legacyPath, "utf8")).toBe(legacyRaw)
-    expect(getAnalyticsStorePath()).toContain(path.join("user-data", "bmad-ui"))
-  })
+    ]);
+    expect(merged.sessions.shared?.model).toBe("new-model");
+    expect(merged.costing?.copilotBilling.source).toBe("current");
+    expect(await readFile(legacyPath, "utf8")).toBe(legacyRaw);
+    expect(getAnalyticsStorePath()).toContain(path.join("user-data", "bmad-ui"));
+  });
 
   it("keeps legacy Copilot analytics read-only when persisting a new session", async () => {
-    tempDirectory = await mkdtemp(path.join(os.tmpdir(), "bmad-analytics-read-only-"))
-    const projectRoot = path.join(tempDirectory, "project")
-    process.env.XDG_DATA_HOME = path.join(tempDirectory, "user-data")
-    setActiveProjectRoot(projectRoot)
+    tempDirectory = await mkdtemp(path.join(os.tmpdir(), "bmad-analytics-read-only-"));
+    const projectRoot = path.join(tempDirectory, "project");
+    process.env.XDG_DATA_HOME = path.join(tempDirectory, "user-data");
+    setActiveProjectRoot(projectRoot);
 
-    const legacyPath = path.join(projectRoot, "_bmad-ui", "agents", "agent-sessions.json")
-    await mkdir(path.dirname(legacyPath), { recursive: true })
+    const legacyPath = path.join(projectRoot, "_bmad-ui", "agents", "agent-sessions.json");
+    await mkdir(path.dirname(legacyPath), { recursive: true });
     const legacyRaw = JSON.stringify({
       sessions: {
         legacy: {
@@ -151,55 +151,50 @@ describe("analytics persistence migration", () => {
           tokens: { input: 10, output: 5, total: 15 },
         },
       },
-    })
-    await writeFile(legacyPath, legacyRaw)
+    });
+    await writeFile(legacyPath, legacyRaw);
 
     await expect(readAnalyticsStore()).resolves.toMatchObject({
       sessions: { legacy: { sessionId: "legacy", model: "legacy-model" } },
-    })
+    });
 
-    await upsertAnalyticsSession({ sessionId: "new-session", status: "completed" })
+    await upsertAnalyticsSession({ sessionId: "new-session", status: "completed" });
 
-    expect(await readFile(legacyPath, "utf8")).toBe(legacyRaw)
-    const persisted = JSON.parse(await readFile(getAnalyticsStorePath(), "utf8"))
-    expect(Object.keys(persisted.sessions).sort()).toEqual(["new-session"])
-  })
+    expect(await readFile(legacyPath, "utf8")).toBe(legacyRaw);
+    const persisted = JSON.parse(await readFile(getAnalyticsStorePath(), "utf8"));
+    expect(Object.keys(persisted.sessions).sort()).toEqual(["new-session"]);
+  });
   it("writes delayed session analytics to the captured project", async () => {
-    tempDirectory = await mkdtemp(path.join(os.tmpdir(), "bmad-analytics-project-scope-"))
-    process.env.XDG_DATA_HOME = path.join(tempDirectory, "user-data")
-    const projectARoot = path.join(tempDirectory, "project-a")
-    const projectBRoot = path.join(tempDirectory, "project-b")
-    setActiveProjectRoot(projectARoot)
-    const projectAPaths = getProjectPaths()
-    const projectAStorePath = getAnalyticsStorePath()
+    tempDirectory = await mkdtemp(path.join(os.tmpdir(), "bmad-analytics-project-scope-"));
+    process.env.XDG_DATA_HOME = path.join(tempDirectory, "user-data");
+    const projectARoot = path.join(tempDirectory, "project-a");
+    const projectBRoot = path.join(tempDirectory, "project-b");
+    setActiveProjectRoot(projectARoot);
+    const projectAPaths = getProjectPaths();
+    const projectAStorePath = getAnalyticsStorePath();
 
-    setActiveProjectRoot(projectBRoot)
+    setActiveProjectRoot(projectBRoot);
     await upsertAnalyticsSession(
       { sessionId: "origin-session", status: "completed" },
-      projectAPaths
-    )
+      projectAPaths,
+    );
 
-    const projectAStore = JSON.parse(await readFile(projectAStorePath, "utf8"))
+    const projectAStore = JSON.parse(await readFile(projectAStorePath, "utf8"));
     expect(projectAStore.sessions["origin-session"]).toMatchObject({
       sessionId: "origin-session",
       status: "completed",
-    })
-    await expect(readAnalyticsStore()).resolves.toMatchObject({ sessions: {} })
-  })
+    });
+    await expect(readAnalyticsStore()).resolves.toMatchObject({ sessions: {} });
+  });
   it("does not backfill legacy project analytics or logs into the OS-backed store", async () => {
-    tempDirectory = await mkdtemp(path.join(os.tmpdir(), "bmad-legacy-logs-"))
-    const projectRoot = path.join(tempDirectory, "project")
-    process.env.XDG_DATA_HOME = path.join(tempDirectory, "user-data")
-    setActiveProjectRoot(projectRoot)
+    tempDirectory = await mkdtemp(path.join(os.tmpdir(), "bmad-legacy-logs-"));
+    const projectRoot = path.join(tempDirectory, "project");
+    process.env.XDG_DATA_HOME = path.join(tempDirectory, "user-data");
+    setActiveProjectRoot(projectRoot);
 
-    const legacyAnalyticsPath = path.join(
-      projectRoot,
-      "_bmad-ui",
-      "agents",
-      "agent-sessions.json"
-    )
-    const legacyLogsDir = path.join(projectRoot, "_bmad-ui", "agents", "logs")
-    const legacyLogPath = path.join(legacyLogsDir, "legacy-cli-session.log")
+    const legacyAnalyticsPath = path.join(projectRoot, "_bmad-ui", "agents", "agent-sessions.json");
+    const legacyLogsDir = path.join(projectRoot, "_bmad-ui", "agents", "logs");
+    const legacyLogPath = path.join(legacyLogsDir, "legacy-cli-session.log");
     const legacyAnalyticsBytes = Buffer.from(
       JSON.stringify({
         costing: costing("legacy"),
@@ -214,23 +209,21 @@ describe("analytics persistence migration", () => {
             tokens: { input: 10, output: 5, total: 15 },
           },
         },
-      })
-    )
-    const legacyLogBytes = Buffer.from(
-      "Requests 3\nTokens ↑ 100 • ↓ 50 • 0 (cached)\n"
-    )
-    await mkdir(legacyLogsDir, { recursive: true })
-    await writeFile(legacyAnalyticsPath, legacyAnalyticsBytes)
-    await writeFile(legacyLogPath, legacyLogBytes)
-    await persistAnalyticsStore({ sessions: {} })
+      }),
+    );
+    const legacyLogBytes = Buffer.from("Requests 3\nTokens ↑ 100 • ↓ 50 • 0 (cached)\n");
+    await mkdir(legacyLogsDir, { recursive: true });
+    await writeFile(legacyAnalyticsPath, legacyAnalyticsBytes);
+    await writeFile(legacyLogPath, legacyLogBytes);
+    await persistAnalyticsStore({ sessions: {} });
 
-    await backfillAnalyticsStore()
+    await backfillAnalyticsStore();
 
-    const osBackedStore = JSON.parse(
-      await readFile(getAnalyticsStorePath(), "utf8")
-    ) as { sessions: Record<string, unknown> }
-    expect(osBackedStore.sessions).toEqual({})
-    expect(await readFile(legacyAnalyticsPath)).toEqual(legacyAnalyticsBytes)
-    expect(await readFile(legacyLogPath)).toEqual(legacyLogBytes)
-  })
-})
+    const osBackedStore = JSON.parse(await readFile(getAnalyticsStorePath(), "utf8")) as {
+      sessions: Record<string, unknown>;
+    };
+    expect(osBackedStore.sessions).toEqual({});
+    expect(await readFile(legacyAnalyticsPath)).toEqual(legacyAnalyticsBytes);
+    expect(await readFile(legacyLogPath)).toEqual(legacyLogBytes);
+  });
+});

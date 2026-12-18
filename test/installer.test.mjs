@@ -66,7 +66,7 @@ test("installer copies pnpm workspace policy into the target project", () => {
 		);
 
 		assert.match(workspaceFile, /esbuild:\s*true/);
-		assert.match(workspaceFile, /'@biomejs\/biome':\s*true/);
+		assert.doesNotMatch(workspaceFile, /@biomejs\/biome/i);
 	} finally {
 		rmSync(target, { recursive: true, force: true });
 	}

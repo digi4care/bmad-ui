@@ -5,7 +5,7 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 import tailwindcss from "@tailwindcss/vite"
 import react from "@vitejs/plugin-react"
-import { defineConfig } from "vitest/config"
+import { defineConfig, lazyPlugins } from "vite-plus"
 import { attachApi } from "./scripts/agent-server.ts"
 import { ServiceSecurity } from "./scripts/server/service-security.ts"
 import { staticDataPlugin } from "./scripts/vite-plugin-static-data.ts"
@@ -90,7 +90,66 @@ function assertPublicDirSymlinksInsideRoot(publicDir: string, root: string, seen
 }
 
 export default defineConfig(({ mode }) => ({
-  plugins: [
+  check: { fmt: true, lint: true },
+  fmt: {
+    printWidth: 100,
+    tabWidth: 2,
+    useTabs: false,
+    semi: false,
+    singleQuote: false,
+    trailingComma: "es5",
+    sortImports: {},
+    sortPackageJson: false,
+    ignorePatterns: [
+      "node_modules/**",
+      "dist/**",
+      ".git/**",
+      ".vscode/**",
+      ".idea/**",
+      "pnpm-lock.yaml",
+      "package-lock.json",
+    ],
+  },
+  lint: {
+    ignorePatterns: [
+      "node_modules/**",
+      "dist/**",
+      ".git/**",
+      ".vscode/**",
+      ".idea/**",
+      "pnpm-lock.yaml",
+      "package-lock.json",
+    ],
+    options: {
+      typeAware: false,
+      typeCheck: false,
+    },
+    // Disable default/category-driven rule broadening; only rules explicitly
+    // mapped from the previous Biome intent are enabled below.
+    categories: {
+      correctness: "off",
+      suspicious: "off",
+      pedantic: "off",
+      perf: "off",
+      style: "off",
+      restriction: "off",
+      nursery: "off",
+    },
+    rules: {
+      "eslint/no-unused-vars": "error",
+      "eslint/no-control-regex": "error",
+      "eslint/use-isnan": "error",
+      "typescript/consistent-type-imports": "error",
+      "unicorn/prefer-number-properties": "error",
+      "oxc/no-barrel-file": "error",
+      "react/no-danger": "error",
+      "react/no-danger-with-children": "error",
+      "react/exhaustive-deps": "error",
+      "react/no-array-index-key": "error",
+      "jsx-a11y/prefer-tag-over-role": "error",
+    },
+  },
+  plugins: lazyPlugins(() => [
     react(),
     tailwindcss(),
     staticDataPlugin(),
@@ -396,7 +455,7 @@ export default defineConfig(({ mode }) => ({
         process.on("exit", cleanup)
       },
     },
-  ],
+  ]),
   resolve: {
     alias: {
       "@": "/src/",

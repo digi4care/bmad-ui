@@ -3,24 +3,25 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "packageManager": "pnpm@12.26.0",
+  "packageManager": "pnpm@12.29.0",
   "engines": {
     "node": "^24 || >=26",
     "pnpm": ">=10.26.0"
   },
   "scripts": {
-    "dev": "vite",
-    "preview": "vite preview",
+    "dev": "vp dev",
+    "preview": "vp preview",
     "sync-sessions:once": "node scripts/sync-sessions.mjs --once",
     "sync-sessions": "node scripts/sync-sessions.mjs",
     "check": "pnpm run check:lint && pnpm run check:types && pnpm run check:tests && pnpm run build",
-    "build": "tsc --noEmit && vite build",
-    "build:global": "tsc --noEmit && vite build --mode global",
-    "check:lint": "biome check src/",
+    "build": "tsc --noEmit && vp build",
+    "build:global": "tsc --noEmit && vp build --mode global",
+    "check:lint": "vp lint src/ && vp fmt --check src/",
     "check:types": "tsc --noEmit",
-    "check:tests": "vitest run --passWithNoTests && node --test scripts/server/runtime/sessions.lifecycle.node-test.mjs",
+    "check:tests": "vp test run --passWithNoTests && node --test scripts/server/runtime/sessions.lifecycle.node-test.mjs",
     "check:oracles": "oracle-gaps --package . --source src/lib/story-selection.ts,scripts/server/acp-session-manager.ts,scripts/server/routes/acp-sessions.ts --config vitest.oracle.config.ts --seed 1776 --sample 50",
-    "check:e2e": "node scripts/check-e2e.mjs"
+    "check:e2e": "node scripts/check-e2e.mjs",
+    "test:e2e:acp-omp": "node scripts/run-acp-omp-provider-testcontainers.mjs"
   },
   "dependencies": {
     "@agentclientprotocol/sdk": "2.12.1",
@@ -35,8 +36,7 @@
     "zod": "4.6.7"
   },
   "devDependencies": {
-    "@biomejs/biome": "2.6.10",
-    "@playwright/test": "1.65.2",
+    "@playwright/test": "1.66.0",
     "@tailwindcss/vite": "4.3.5",
     "@tanstack/oracles": "0.0.1",
     "@types/node": "26.6.11",
@@ -48,7 +48,8 @@
     "tailwindcss": "4.3.5",
     "testcontainers": "12.2.2",
     "typescript": "7.0.2",
-    "vite": "8.4.2",
-    "vitest": "5.1.2"
+    "vite": "catalog:",
+    "vitest": "catalog:",
+    "vite-plus": "catalog:"
   }
 }

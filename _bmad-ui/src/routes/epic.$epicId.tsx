@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query"
 import { createRoute, Link, useParams } from "@tanstack/react-router"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+
 import { StatusBadge } from "../app"
 import { apiFetch } from "../lib/api"
 import { apiUrl, IS_LOCAL_MODE, PROD_DISABLED_TITLE } from "../lib/mode"
@@ -220,9 +221,9 @@ function EpicDetailPage() {
       if (!response.ok) {
         throw new Error(`workflow request failed: ${response.status}`)
       }
-    } catch (runSkillError) {
+    } catch (error) {
       setPendingSkill(null)
-      setSkillError(String(runSkillError))
+      setSkillError(String(error))
     }
   }, [])
 

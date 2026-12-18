@@ -40,7 +40,7 @@ Always branch from `main`: `git checkout -b feature/your-feature`
 1. Push your branch to your fork (or, if you have write access, directly to this repository).
 2. Open a PR against `main` with a clear title and description
 3. Link related issues: `Closes #123`
-4. Ensure all CI checks pass (TypeScript, Biome lint, build, tests)
+4. Ensure all CI checks pass (TypeScript, lint/format, build, tests)
 5. Address any review feedback promptly
 6. Do not force-push after a review has started
 
@@ -76,7 +76,7 @@ Docs PRs are reviewed for:
 - **Link validity**: All internal links resolve to real sections or files
 - **Spelling/grammar**: No obvious errors
 
-No Biome lint, TypeScript, or build checks are required for docs-only changes.
+No lint/format, TypeScript, or build checks are required for docs-only changes.
 
 ### Pointing Contributors to This Process
 
@@ -86,7 +86,7 @@ Maintainers can use this one-liner when directing contributors:
 
 ## Code Quality
 
-Quality checks (Biome, TypeScript, Vitest, build) are documented in the [Development Guide](../DEVELOPMENT.md) — run `pnpm run check` from `_bmad-ui` before every commit.
+Quality checks (Vite+ lint/format via Oxlint and Oxfmt, TypeScript, Vitest, build) are documented in the [Development Guide](../DEVELOPMENT.md) — run `pnpm run check` from `_bmad-ui` before every commit.
 
 See [Project Context](../_bmad-output/project-context.md) for detailed coding rules and patterns.
 

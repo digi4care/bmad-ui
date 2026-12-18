@@ -1,5 +1,6 @@
 import { createRoute, Link, useNavigate, useParams } from "@tanstack/react-router"
 import { type FormEvent, useCallback, useEffect, useRef, useState } from "react"
+
 import { StatusBadge } from "../app"
 import {
   type AcpAvailableCommand,
@@ -332,7 +333,7 @@ function LogEntryView(props: { entry: LogEntry }) {
           </summary>
           <div className="log-group-items">
             {entry.tools.map((item, i) => (
-              // biome-ignore lint/suspicious/noArrayIndexKey: stable tool list
+              // oxlint-disable-next-line react/no-array-index-key -- stable tool list
               <ToolItemView item={item} key={i} />
             ))}
           </div>
@@ -387,7 +388,7 @@ function LegacySessionDetailPage() {
   const userMessageCount = data?.session.userMessages?.length || 0
   const entries = parseLogIntoEntries(data?.logContent ?? null)
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: scroll on content change
+  // oxlint-disable-next-line react/exhaustive-deps -- scroll on content change
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: "smooth" })
   }, [streamContent, userMessageCount])
@@ -414,9 +415,9 @@ function LegacySessionDetailPage() {
         }
 
         applyPayload((await response.json()) as SessionDetailResponse)
-      } catch (sessionError) {
+      } catch (error) {
         if (mounted) {
-          setError(String(sessionError))
+          setError(String(error))
           setLoading(false)
         }
       }
@@ -429,9 +430,9 @@ function LegacySessionDetailPage() {
       eventSource.onmessage = (event) => {
         try {
           applyPayload(JSON.parse(event.data) as SessionDetailResponse)
-        } catch (parseError) {
+        } catch (error) {
           if (mounted) {
-            setError(String(parseError))
+            setError(String(error))
           }
         }
       }
@@ -478,8 +479,8 @@ function LegacySessionDetailPage() {
         }
 
         setChatInput("")
-      } catch (sessionInputError) {
-        setSendError(String(sessionInputError))
+      } catch (error) {
+        setSendError(String(error))
       } finally {
         setSending(false)
       }
@@ -498,8 +499,8 @@ function LegacySessionDetailPage() {
       if (!response.ok && response.status !== 409) {
         throw new Error(`session start failed: ${response.status}`)
       }
-    } catch (sessionStartError) {
-      setSendError(String(sessionStartError))
+    } catch (error) {
+      setSendError(String(error))
     } finally {
       setSessionActionPending(null)
     }
@@ -516,8 +517,8 @@ function LegacySessionDetailPage() {
       if (!response.ok) {
         throw new Error(`session abort failed: ${response.status}`)
       }
-    } catch (sessionAbortError) {
-      setSendError(String(sessionAbortError))
+    } catch (error) {
+      setSendError(String(error))
     } finally {
       setSessionActionPending(null)
     }
@@ -599,7 +600,7 @@ function LegacySessionDetailPage() {
             {showPrompt ? "Hide prompt" : "Prompt"}
           </button>
           {IS_LOCAL_MODE ? (
-            // biome-ignore lint/a11y/useSemanticElements: action group in session header
+            // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- action group in session header
             <div className="session-actions" role="group">
               <button
                 aria-label="Start session"
@@ -929,10 +930,8 @@ function AcpChatView(props: { initial: AcpSessionState }) {
         if (!response.ok) {
           throw new Error(await readAcpError(response))
         }
-      } catch (permissionError) {
-        setSendError(
-          permissionError instanceof Error ? permissionError.message : String(permissionError)
-        )
+      } catch (error) {
+        setSendError(error instanceof Error ? error.message : String(error))
       }
     },
     [pendingPermissionEvent, session.id]
@@ -949,7 +948,7 @@ function AcpChatView(props: { initial: AcpSessionState }) {
     activeProject && ownerProject && activeProject.path !== ownerProject.path
   )
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: scroll on new content
+  // oxlint-disable-next-line react/exhaustive-deps -- scroll on new content
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: "smooth" })
   }, [items.length, session.status])
@@ -1067,8 +1066,8 @@ function AcpChatView(props: { initial: AcpSessionState }) {
         }
         // The draft is only cleared once the server accepted the prompt.
         setChatInput("")
-      } catch (promptError) {
-        setSendError(promptError instanceof Error ? promptError.message : String(promptError))
+      } catch (error) {
+        setSendError(error instanceof Error ? error.message : String(error))
       } finally {
         setSending(false)
       }
@@ -1090,8 +1089,8 @@ function AcpChatView(props: { initial: AcpSessionState }) {
       if (!response.ok) {
         throw new Error(await readAcpError(response))
       }
-    } catch (cancelError) {
-      setSendError(cancelError instanceof Error ? cancelError.message : String(cancelError))
+    } catch (error) {
+      setSendError(error instanceof Error ? error.message : String(error))
     } finally {
       setCancelPending(false)
     }

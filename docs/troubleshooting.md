@@ -2,7 +2,7 @@
 
 This guide covers common setup and pipeline failures across four categories: local runtime, CI validation, secrets, and deployment.
 
-For local development environment setup issues (Biome, TypeScript aliases, pnpm, port conflicts), see [DEVELOPMENT.md](../DEVELOPMENT.md#troubleshooting). This file covers those briefly and expands on CI, secrets, and deployment failures.
+For local development environment setup issues (Vite+/Oxc, TypeScript aliases, pnpm, port conflicts), see [DEVELOPMENT.md](../DEVELOPMENT.md#troubleshooting). This file covers those briefly and expands on CI, secrets, and deployment failures.
 
 ---
 
@@ -58,15 +58,15 @@ pnpm run check # run full quality gate
 
 ---
 
-### Biome not formatting on save
+### Oxc not formatting on save
 
 **Symptom:** Files are not auto-formatted on save in VS Code
-**Likely cause:** `biomejs.biome` extension not active, or another formatter is overriding Biome
+**Likely cause:** The Vite Plus extension pack or Oxc formatter (`oxc.oxc-vscode`) is not active, or another formatter is overriding it in `.vscode/settings.json`
 **Resolution:**
-1. Confirm `biomejs.biome` extension is installed and enabled
-2. Check the status bar — it shows the active formatter for the open file
-3. Run `pnpm run check:lint` to verify Biome can run from the terminal
-**Evidence to collect (if unresolved):** VS Code status bar screenshot and output of `pnpm run check:lint`
+1. Confirm the Vite Plus Extension Pack (`VoidZero.vite-plus-extension-pack`) and its Oxc formatter (`oxc.oxc-vscode`) are installed and enabled
+2. Check that `.vscode/settings.json` sets `"editor.defaultFormatter": "oxc.oxc-vscode"` for the open file's language
+3. Run `pnpm exec vp fmt --check` and `pnpm run check:lint` from `_bmad-ui/` to verify Oxfmt and Oxlint run from the terminal
+**Evidence to collect (if unresolved):** VS Code status bar screenshot, `.vscode/settings.json` contents, and output of `pnpm run check:lint`
 
 ---
 
@@ -106,13 +106,14 @@ git commit -m "chore: update pnpm lockfile"
 
 ### Lint step fails (`pnpm check:lint`)
 
-**Symptom:** CI fails at "Lint" step with Biome violations; step log shows file paths and rule names
-**Likely cause:** Code committed without passing Biome checks locally
+**Symptom:** CI fails at "Lint" step with Oxlint violations or Oxfmt formatting diffs; step log shows file paths and rule names
+**Likely cause:** Code committed without passing Vite+ lint/format checks locally
 **Resolution:**
 ```bash
 cd _bmad-ui
-pnpm run check:lint --fix   # auto-fix what Biome can fix
-pnpm run check:lint         # verify all clear
+pnpm exec vp lint --fix   # auto-fix Oxlint issues
+pnpm exec vp fmt          # apply Oxfmt formatting
+pnpm run check:lint       # verify lint and formatting pass
 ```
 **Evidence to collect (if unresolved):** The exact rule name and file from the CI step log
 

@@ -1,5 +1,6 @@
 import { Link, useNavigate } from "@tanstack/react-router"
 import { useEffect, useMemo, useState } from "react"
+
 import { apiFetch } from "./lib/api"
 import { apiUrl, IS_LOCAL_MODE, PROD_DISABLED_TITLE } from "./lib/mode"
 import type { AgentRunGroup, AgentSession, OverviewResponse, RuntimeSession } from "./types"
@@ -898,7 +899,7 @@ function BMADWorkflowSection(props: {
           })
         }
       }
-    } catch (_err) {
+    } catch {
       // ignore fetch errors — server will log
     }
   }
@@ -1223,9 +1224,9 @@ export function HomePage() {
           throw new Error(`overview request failed: ${response.status}`)
         }
         applyPayload((await response.json()) as OverviewResponse)
-      } catch (fetchError) {
+      } catch (error) {
         if (mounted) {
-          setError(String(fetchError))
+          setError(String(error))
           setLoading(false)
         }
       }
@@ -1238,9 +1239,9 @@ export function HomePage() {
       eventSource.onmessage = (event) => {
         try {
           applyPayload(JSON.parse(event.data) as OverviewResponse)
-        } catch (parseError) {
+        } catch (error) {
           if (mounted) {
-            setError(String(parseError))
+            setError(String(error))
           }
         }
       }

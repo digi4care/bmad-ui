@@ -4,7 +4,7 @@ import { dirname, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { GenericContainer, Wait } from "testcontainers"
 
-const PLAYWRIGHT_VERSION = "1.65.2"
+const PLAYWRIGHT_VERSION = "1.66.0"
 const PLAYWRIGHT_IMAGE = `mcr.microsoft.com/playwright:v${PLAYWRIGHT_VERSION}-noble`
 const BROWSER_SERVER_PORT = 3000
 const LOOPBACK_HOST = "127.0.0.1"

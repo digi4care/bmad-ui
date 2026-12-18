@@ -1,5 +1,6 @@
 import { createRoute, Link, useNavigate } from "@tanstack/react-router"
 import { useCallback, useState } from "react"
+
 import { IMPROVEMENT_STEPS, StatusBadge } from "../app"
 import { apiFetch } from "../lib/api"
 import { IS_LOCAL_MODE } from "../lib/mode"
@@ -54,9 +55,9 @@ function ImprovementWorkflowPage() {
         )
 
         void navigate({ to: "/session/$sessionId", params: { sessionId: result.sessionId } })
-      } catch (runError) {
+      } catch (error) {
         setPendingSkill(null)
-        setError(String(runError))
+        setError(String(error))
       }
     },
     [navigate]
