@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query"
 import { Link, useParams } from "@tanstack/react-router"
 import { marked, Renderer } from "marked"
 import { useEffect } from "react"
+
 import {
   type DocDetailResponse,
   type DocsListResponse,
@@ -129,7 +130,7 @@ export function DocDetailPage() {
         ) : null}
         <div
           className="doc-prose"
-          // biome-ignore lint/security/noDangerouslySetInnerHtml: trusted local markdown
+          // oxlint-disable-next-line react/no-danger -- trusted local markdown
           dangerouslySetInnerHTML={{ __html: htmlContent }}
         />
       </section>

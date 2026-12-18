@@ -1,5 +1,4 @@
 allowBuilds:
-  '@biomejs/biome': true
   'cpu-features@0.0.10': true
   'protobufjs@7.6.6': true
   'ssh2@1.17.0': true
@@ -10,17 +9,6 @@ minimumReleaseAge: 4320
 # Exact versions already merged in main before this 3-day policy was added.
 # Future releases remain subject to the 4320-minute maturity window.
 minimumReleaseAgeExclude:
-  - '@biomejs/biome@2.6.10'
-  - '@biomejs/cli-android-arm64@2.6.10'
-  - '@biomejs/cli-android-x64@2.6.10'
-  - '@biomejs/cli-darwin-arm64@2.6.10'
-  - '@biomejs/cli-darwin-x64@2.6.10'
-  - '@biomejs/cli-linux-arm64-musl@2.6.10'
-  - '@biomejs/cli-linux-arm64@2.6.10'
-  - '@biomejs/cli-linux-x64-musl@2.6.10'
-  - '@biomejs/cli-linux-x64@2.6.10'
-  - '@biomejs/cli-win32-arm64@2.6.10'
-  - '@biomejs/cli-win32-x64@2.6.10'
   - '@internationalized/number@3.6.10'
   - '@tanstack/solid-virtual@3.13.59'
   - '@tanstack/virtual-core@3.19.17'

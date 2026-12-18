@@ -16,7 +16,7 @@
     "check": "pnpm run check:lint && pnpm run check:types && pnpm run check:tests && pnpm run build",
     "build": "tsc --noEmit && vp build",
     "build:global": "tsc --noEmit && vp build --mode global",
-    "check:lint": "biome check src/",
+    "check:lint": "vp lint src/ && vp fmt --check src/",
     "check:types": "tsc --noEmit",
     "check:tests": "vp test run --passWithNoTests && node --test scripts/server/runtime/sessions.lifecycle.node-test.mjs",
     "check:oracles": "oracle-gaps --package . --source src/lib/story-selection.ts,scripts/server/acp-session-manager.ts,scripts/server/routes/acp-sessions.ts --config vitest.oracle.config.ts --seed 1776 --sample 50",
@@ -36,7 +36,6 @@
     "zod": "4.6.7"
   },
   "devDependencies": {
-    "@biomejs/biome": "2.6.10",
     "@playwright/test": "1.66.0",
     "@tailwindcss/vite": "4.3.5",
     "@tanstack/oracles": "0.0.1",

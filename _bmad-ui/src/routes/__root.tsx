@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { createRootRoute, Link, Outlet, useLocation, useNavigate } from "@tanstack/react-router"
 import { useCallback, useRef, useState } from "react"
+
 import { type AcpSessionState, readAcpError, requestAcpComposerFocus } from "../lib/acp"
 import { apiFetch, ensureBrowserSession } from "../lib/api"
 import { apiUrl, IS_GLOBAL_APP, IS_LOCAL_MODE, PROD_DISABLED_TITLE } from "../lib/mode"
@@ -116,8 +117,8 @@ function ProjectSelectionPane(props: {
     try {
       await onOpen(selectedPath)
       setPath("")
-    } catch (openError) {
-      setActionError(openError instanceof Error ? openError.message : String(openError))
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : String(error))
     } finally {
       setBusy(false)
     }
@@ -293,7 +294,7 @@ function NewChatFlyout(props: {
           try {
             const data = (await response.json()) as { error?: string }
             if (data.error) errorMessage = data.error
-          } catch (_parseError) {
+          } catch {
             // non-JSON response — use status code message
           }
           throw new Error(errorMessage)
@@ -313,8 +314,8 @@ function NewChatFlyout(props: {
           to: "/session/$sessionId",
           params: { sessionId: result.sessionId },
         })
-      } catch (submitError) {
-        setError(submitError instanceof Error ? submitError.message : String(submitError))
+      } catch (error) {
+        setError(error instanceof Error ? error.message : String(error))
       } finally {
         setSending(false)
       }
@@ -370,8 +371,8 @@ function NewChatFlyout(props: {
         to: "/session/$sessionId",
         params: { sessionId: result.sessionId },
       })
-    } catch (acpError) {
-      setStartError(acpError instanceof Error ? acpError.message : String(acpError))
+    } catch (error) {
+      setStartError(error instanceof Error ? error.message : String(error))
     } finally {
       startingAcpRef.current = false
       setStartingAcp(false)

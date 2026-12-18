@@ -1,6 +1,7 @@
 {
   "recommendations": [
-    "biomejs.biome",
+    "VoidZero.vite-plus-extension-pack",
+    "oxc.oxc-vscode",
     "bradlc.vscode-tailwindcss",
     "eamodio.gitlens",
     "GitHub.copilot",

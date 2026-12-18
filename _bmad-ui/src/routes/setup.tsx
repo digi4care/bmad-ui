@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query"
 import { createRoute, Link } from "@tanstack/react-router"
+
 import type { WorkflowPhase } from "../app"
 import { detectWorkflowStatus, StatusBadge } from "../app"
 import { apiFetch } from "../lib/api"
@@ -289,7 +290,7 @@ function SetupPage() {
       if (!response.ok) {
         throw new Error(`workflow request failed: ${response.status}`)
       }
-    } catch (_err) {
+    } catch {
       // ignore — server logs the error
     }
   }

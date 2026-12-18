@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query"
 import { marked } from "marked"
+
 import { apiUrl } from "../lib/mode"
 import type { AnalyticsQuality, SkillModelQualityCell } from "../types"
 import {
@@ -318,7 +319,7 @@ function WorkflowConfigSection() {
             "story-markdown mt-4 rounded border border-[var(--panel-border)] " +
             "bg-[rgba(2,10,16,0.66)] p-4 text-[var(--text)]"
           }
-          // biome-ignore lint/security/noDangerouslySetInnerHtml: trusted local analytics payload
+          // oxlint-disable-next-line react/no-danger -- trusted local analytics payload
           dangerouslySetInnerHTML={{ __html: renderedYaml }}
         />
       )}

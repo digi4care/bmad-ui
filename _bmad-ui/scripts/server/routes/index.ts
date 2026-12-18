@@ -1,4 +1,4 @@
-// biome-ignore-all lint/performance/noBarrelFile: This API coordinator retains exports required by existing callers.
+// oxlint-disable oxc/no-barrel-file -- This API coordinator retains exports required by existing callers.
 import type { IncomingMessage, ServerResponse } from "node:http"
 import type { ViteDevServer } from "vite"
 import { HarnessRegistry } from "../harness-registry.ts"

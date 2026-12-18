@@ -11,7 +11,9 @@ import type {
   VisualMapComponentOption,
 } from "echarts/components"
 import type { ComposeOption, EChartsType } from "echarts/core"
+import type * as EChartsCoreRuntime from "echarts/core"
 import { useCallback, useEffect, useRef, useState } from "react"
+
 import type { AnalyticsQuality, EpicAnalytics, SessionAnalytics } from "../types"
 
 type ChartOption = ComposeOption<
@@ -25,7 +27,7 @@ type ChartOption = ComposeOption<
   | VisualMapComponentOption
 >
 
-type EChartsCore = typeof import("echarts/core")
+type EChartsCore = typeof EChartsCoreRuntime
 
 let echartsRuntimePromise: Promise<EChartsCore> | null = null
 

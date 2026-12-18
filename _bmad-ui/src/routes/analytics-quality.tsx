@@ -1,4 +1,5 @@
 import { createRoute, lazyRouteComponent } from "@tanstack/react-router"
+
 import { analyticsLayoutRoute } from "./analytics"
 
 export const analyticsQualityRoute = createRoute({

@@ -1,5 +1,6 @@
 import { createRoute, Link, useParams } from "@tanstack/react-router"
 import { useEffect, useState } from "react"
+
 import { StatusBadge } from "../app"
 import { apiUrl } from "../lib/mode"
 import type { StoryDetailResponse, StoryPreviewResponse, WorkflowStepState } from "../types"
@@ -201,9 +202,9 @@ function StoryDetailPage() {
           setError(null)
           setLoading(false)
         }
-      } catch (detailError) {
+      } catch (error) {
         if (mounted) {
-          setError(String(detailError))
+          setError(String(error))
           setLoading(false)
         }
       }

@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react"
+
 import { apiUrl } from "../lib/mode"
 import type { AnalyticsCosting, AnalyticsResponse, TokenUsage } from "../types"
 import { formatNumber, formatUsd } from "./analytics-format"
@@ -85,9 +86,9 @@ export function useAnalyticsData() {
           setError(null)
           setLoading(false)
         }
-      } catch (fetchError) {
+      } catch (error) {
         if (mounted) {
-          setError(String(fetchError))
+          setError(String(error))
           setLoading(false)
         }
       }

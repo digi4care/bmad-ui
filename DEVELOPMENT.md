@@ -33,8 +33,8 @@ All commands run from `_bmad-ui`:
 | `pnpm dev` | Start the Vite dev server |
 | `pnpm build` | Type-check and production build |
 | `pnpm preview` | Preview the production build locally |
-| `pnpm run check` | Full quality gate: lint + types + tests + build |
-| `pnpm run check:lint` | Biome linting and formatting checks |
+| `pnpm run check` | Full quality gate: lint/format + types + tests + build |
+| `pnpm run check:lint` | Lint and formatting checks via Vite+ (Oxlint and Oxfmt) |
 | `pnpm run check:types` | TypeScript type check |
 | `pnpm run check:tests` | Vitest + Node session-lifecycle tests |
 | `pnpm run check:e2e` | Playwright end-to-end tests, run in a pinned Playwright container through Node.js Testcontainers |
@@ -64,7 +64,7 @@ Run the full gate before every commit:
 pnpm run check
 ```
 
-CI enforces the same checks, and `pnpm run check` is the project verification gate. Vite+ (`vp`) provides the dev server (`vp dev`), build (`vp build`), preview (`vp preview`), and Vitest runner (`vp test`), while Biome (`_bmad-ui/biome.json`) enforces lint and formatting on `_bmad-ui/src/` through `pnpm run check:lint` (`biome check src/`). In `_bmad-ui/vite.config.ts`, `check: { fmt: false, lint: false }` disables the fmt and lint steps of `vp check`, and `lint.options.typeAware` and `lint.options.typeCheck` are not enabled, so `vp check` does not run Biome or type checks — use `pnpm run check` for full validation. Standalone `vp fmt` and `vp lint` still run with Vite+ defaults and do not match Biome. Code style conventions:
+CI enforces the same checks, and `pnpm run check` is the project verification gate. Vite+ (`vp`) provides the dev server (`vp dev`), build (`vp build`), preview (`vp preview`), and Vitest runner (`vp test`), and enforces linting and formatting with Oxlint and Oxfmt through `pnpm run check:lint`. Lint and format rules live in the `lint` and `fmt` blocks of `_bmad-ui/vite.config.ts`. From `_bmad-ui`, run `pnpm exec vp lint` and `pnpm exec vp fmt --check` to run Oxlint and Oxfmt directly (`pnpm exec vp lint --fix` and `pnpm exec vp fmt` apply fixes). `vp check` runs the Vite+ format, lint, and type-check steps configured in `_bmad-ui/vite.config.ts` (`check` block and `lint.options.typeAware`/`typeCheck`); use `pnpm run check` for full project validation. Formatting uses 2-space indentation, a 100-character line width, double quotes, semicolons as needed, and ES5 trailing commas. Code style conventions:
 
 - Use `@/*` path aliases for imports
 - Use `Number.isNaN()`, `Number.parseInt()`, `Number.parseFloat()`
@@ -134,7 +134,7 @@ Review the regenerated JSON files before committing them.
 
 1. Open the repository root in VS Code
 2. When prompted, click **Install All** to install recommended extensions (`.vscode/extensions.json`)
-3. Ensure the Biome extension is active — it provides inline lint errors and format-on-save
+3. Ensure the Oxc extension (`oxc.oxc-vscode`, included in the Vite Plus Extension Pack `VoidZero.vite-plus-extension-pack`) is active — it provides inline lint errors and format-on-save
 
 If not prompted, run **Extensions: Show Recommended Extensions** from the Command Palette (`Cmd+Shift+P`).
 
@@ -152,9 +152,9 @@ Run app development and quality-check commands from `_bmad-ui`, where the app `p
 
 The default port is 5173. If occupied, Vite tries 5174, 5175, etc. — check the terminal output for the actual URL.
 
-### Biome not formatting on save
+### Oxc not formatting on save
 
-Confirm the `biomejs.biome` extension is installed and active, and check the status bar for the active formatter. Run `pnpm run check:lint` in the terminal to see all Biome issues.
+Confirm the `oxc.oxc-vscode` extension (part of the Vite Plus Extension Pack) is installed and active, and check the status bar for the active formatter. Run `pnpm run check:lint` in the terminal to see all lint and formatting issues.
 
 ### TypeScript path aliases not resolving in editor
 

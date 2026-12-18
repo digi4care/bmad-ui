@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query"
 import { Link, useParams } from "@tanstack/react-router"
 import { marked } from "marked"
 import { useMemo } from "react"
+
 import { StatusBadge } from "../app"
 import { PageSkeleton, QueryErrorState } from "../lib/loading-states"
 import { apiUrl } from "../lib/mode"
@@ -73,7 +74,7 @@ function ArtifactSection(props: { artifact: WorkflowStepDetailResponse["artifact
         {html ? (
           <div
             className="md-rendered"
-            // biome-ignore lint/security/noDangerouslySetInnerHtml: trusted local markdown
+            // oxlint-disable-next-line react/no-danger -- trusted local markdown
             dangerouslySetInnerHTML={{ __html: html }}
           />
         ) : (

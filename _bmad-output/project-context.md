@@ -25,7 +25,7 @@ _This file contains critical rules and patterns that AI agents must follow when 
 - **marked** 18.0.0 (markdown rendering)
 - **Tailwind CSS** 4.2.2 (Vite plugin — NOT PostCSS)
 - **Vitest** 4.1.4 (configured with `--passWithNoTests`)
-- **Biome** 2.4.12 (NOT ESLint/Prettier)
+- **Vite+** (Oxlint + Oxfmt for linting and formatting — NOT ESLint/Prettier)
 - **Node.js** ≥ 24, **pnpm** ≥ 10
 - **ES Modules** — `"type": "module"` in package.json
 - **Path alias** `@/*` → `./src/*`
@@ -37,8 +37,8 @@ _This file contains critical rules and patterns that AI agents must follow when 
 
 - Standalone `tsconfig.json` with `"strict": true` — NOT extending a workspace config
 - Use `@/*` path alias for all imports from `src/` — never use relative `../../` traversals across feature boundaries
-- Prefer `import type { ... }` for type-only imports — Biome enforces `useImportType`
-- Use `Number.isNaN()`, `Number.parseInt()`, `Number.parseFloat()`, `Number.POSITIVE_INFINITY` — Biome enforces `useNumberNamespace`
+- Prefer `import type { ... }` for type-only imports — enforced by Oxlint
+- Use `Number.isNaN()`, `Number.parseInt()`, `Number.parseFloat()`, `Number.POSITIVE_INFINITY` — enforced by Oxlint
 - Magic numbers must be extracted to named `const` at the top of the file (e.g., `SECONDS_PER_MINUTE`, `CHART_COLOR_01`)
 - Colocate types with their consumers — no global `types.ts` file
 - `noUnusedLocals` and `noUnusedParameters` are enabled — all variables and params must be used
@@ -46,8 +46,8 @@ _This file contains critical rules and patterns that AI agents must follow when 
 ### Imports
 
 - Named imports only — no default exports for React (JSX transform handles it)
-- Biome suppression comment: `// biome-ignore lint/<rule>: <reason>` — always include a reason
-- Module augmentation (`interface Register`) requires `// biome-ignore lint: Module augmentation requires interface syntax`
+- Lint suppression comment: `// oxlint-disable-next-line <rule>` — always include a reason
+- Module augmentation (`interface Register`) requires an inline Oxlint suppression comment when flagged by lint
 
 ## Framework-Specific Rules
 
@@ -103,7 +103,6 @@ _This file contains critical rules and patterns that AI agents must follow when 
 - Loaded via **Vite plugin** (`@tailwindcss/vite`) — no PostCSS or `tailwind.config.js`
 - Source scanning: `@source "../src/**/*.{ts,tsx}"` in `styles.css`
 - Uses `@import "tailwindcss"` (not `@tailwind base/components/utilities`)
-- Biome CSS linter enabled with `tailwindDirectives: true`
 
 ### CSS Variables (never hardcode colors)
 
@@ -123,19 +122,19 @@ _This file contains critical rules and patterns that AI agents must follow when 
 
 ### Linter & Formatter
 
-- **Biome** 2.4.12 is the linter and formatter — do NOT add ESLint, Prettier, or their configs
-- Lint suppression: `// biome-ignore lint/<rule>: <reason>` — always include a reason
-- Key enforced rules: `useNumberNamespace`, `useImportType`, `noBarrelFile`, `noUnusedVariables`, `noUnusedImports`, `useIsNan`
-- Formatter: 2-space indent, 100-char line width, double quotes, trailing commas (ES5), no semicolons
-- Biome CSS linter enabled with Tailwind directive support
+- **Vite+** (`vp lint` / Oxlint and `vp fmt` / Oxfmt) is the linter and formatter — do NOT add ESLint, Prettier, Biome, or their configs
+- Lint and format configuration lives in the `lint` and `fmt` blocks of `_bmad-ui/vite.config.ts`; run `pnpm run check:lint` (or `pnpm exec vp lint` and `pnpm exec vp fmt --check`) from `_bmad-ui`
+- Lint suppression: `// oxlint-disable-next-line <rule>` — always include a reason
+- Key enforced rules: `Number` namespace methods (`Number.isNaN()`, `Number.parseInt()`, `Number.parseFloat()`), type-only imports (`import type`), no barrel `index.ts` files, and no unused variables or imports
+- Formatter: 2-space indent, 100-char line width, double quotes, semicolons as needed, trailing commas (ES5)
 
 ### Build
 
-- Quality gate: `pnpm check` → lint + types + tests + build (run before every commit)
-- Build: `tsc --noEmit && vite build` — TypeScript must pass with zero errors before bundling
+- Quality gate: `pnpm run check` → lint/format + types + tests + build (run before every commit)
+- Build: `tsc --noEmit && vp build` — TypeScript must pass with zero errors before bundling
 - Type-check only: `tsc --noEmit` (alias `check:types`)
-- Test only: `vitest run --passWithNoTests` (alias `check:tests`)
-- Dev server: `vite` (alias `dev`)
+- Test only: `vp test run --passWithNoTests` (part of `check:tests`, which also runs the Node session-lifecycle test)
+- Dev server: `vp dev` (alias `dev`)
 
 ### Code Organization
 
@@ -158,11 +157,11 @@ _This file contains critical rules and patterns that AI agents must follow when 
 
 - **Never use `useEffect` for data fetching** — use TanStack Query (`useQuery`/`useMutation`); `useEffect` is only acceptable for SSE streams, DOM scroll, localStorage sync, and chart lifecycle
 - **Never add routes without registering them** in `src/routes/route-tree.ts` — the router silently ignores unregistered routes
-- **Never use global `isNaN`, `parseInt`, `parseFloat`, `Infinity`** — Biome will fail
+- **Never use global `isNaN`, `parseInt`, `parseFloat`, `Infinity`** — Oxlint will fail
 - **Never add `tailwind.config.js` or `postcss.config.js`** — Tailwind v4 via Vite plugin needs neither
-- **Never add ESLint or Prettier** — Biome is the single linter/formatter
+- **Never add ESLint, Prettier, or Biome** — Vite+ (Oxlint/Oxfmt) is the single linter/formatter
 - **Avoid new custom CSS classes** — prefer Tailwind utility classes; existing classes in `styles.css` are legacy and can be used but not extended
-- **Never create barrel `index.ts` files** — Biome enforces `noBarrelFile`
+- **Never create barrel `index.ts` files** — lint enforces no-barrel rules
 - **Avoid adding types to a global file** — colocate with consumers; `src/types.ts` exists as legacy
 - **Never export multiple functions from a util file** — one function, one file
 - **Never use inline magic numbers** — every constant must have a named `const`
@@ -197,4 +196,4 @@ _This file contains critical rules and patterns that AI agents must follow when 
 - Review quarterly for outdated rules
 - Remove rules that become obvious over time
 
-Last Updated: 2026-04-23 (Epic 12 retro debt: dotenvx auto-mask caveat added; 12-epic carry resolved)
+Last Updated: 2026-12-18 (Vite+ Oxlint/Oxfmt lint and format tooling; Epic 12 retro debt: dotenvx auto-mask caveat added)

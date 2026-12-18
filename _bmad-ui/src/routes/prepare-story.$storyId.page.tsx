@@ -1,6 +1,7 @@
 import { Link, useNavigate, useParams, useSearch } from "@tanstack/react-router"
 import { marked } from "marked"
 import { useCallback, useEffect, useMemo, useState } from "react"
+
 import { apiFetch } from "../lib/api"
 import { apiUrl, IS_LOCAL_MODE } from "../lib/mode"
 import type { StoryPreviewResponse } from "../types"
@@ -169,9 +170,9 @@ export function PrepareStoryPage() {
           setData(payload)
           setLoading(false)
         }
-      } catch (loadError) {
+      } catch (error) {
         if (mounted) {
-          setError(String(loadError))
+          setError(String(error))
           setLoading(false)
         }
       }
@@ -212,9 +213,9 @@ export function PrepareStoryPage() {
       } else {
         void navigate({ to: "/epic/$epicId", params: { epicId } })
       }
-    } catch (startError) {
+    } catch (error) {
       setStarting(false)
-      setError(String(startError))
+      setError(String(error))
     }
   }, [skill, storyId, epicId, navigate])
 
@@ -276,7 +277,7 @@ export function PrepareStoryPage() {
               {config.contentKey === "implementation" && data?.implementation ? (
                 <div
                   className="md-rendered"
-                  // biome-ignore lint/security/noDangerouslySetInnerHtml: trusted local markdown
+                  // oxlint-disable-next-line react/no-danger -- trusted local markdown
                   dangerouslySetInnerHTML={{ __html: implementationHtml }}
                 />
               ) : data?.planning ? (

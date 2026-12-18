@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { createRoute, Link } from "@tanstack/react-router"
 import { useEffect, useState } from "react"
+
 import { apiFetch, ensureBrowserSession } from "../lib/api"
 import { apiUrl, IS_GLOBAL_APP, IS_LOCAL_MODE } from "../lib/mode"
 import { rootRoute } from "./__root"
@@ -265,8 +266,8 @@ function SettingsPage() {
       setForm(null)
       setEditingId(null)
       setNotice(editing ? "Harness settings saved." : "Harness added.")
-    } catch (error) {
-      setOperationError(errorMessage(error))
+    } catch (saveError) {
+      setOperationError(errorMessage(saveError))
     } finally {
       setSaving(false)
     }
@@ -298,10 +299,10 @@ function SettingsPage() {
             : check.message,
         },
       }))
-    } catch (error) {
+    } catch (checkError) {
       setChecks((current) => ({
         ...current,
-        [harness.id]: { ok: false, message: errorMessage(error) },
+        [harness.id]: { ok: false, message: errorMessage(checkError) },
       }))
     } finally {
       setCheckingId(null)
@@ -321,8 +322,8 @@ function SettingsPage() {
       if (!response.ok) throw new Error(await responseError(response))
       await queryClient.invalidateQueries({ queryKey: ["harnesses"] })
       setNotice(`${harness.label} ${enabled ? "enabled" : "disabled"}.`)
-    } catch (error) {
-      setOperationError(errorMessage(error))
+    } catch (toggleError) {
+      setOperationError(errorMessage(toggleError))
     } finally {
       setSaving(false)
     }
@@ -344,8 +345,8 @@ function SettingsPage() {
         setForm(null)
       }
       setNotice(`${harness.label} removed.`)
-    } catch (error) {
-      setOperationError(errorMessage(error))
+    } catch (deleteError) {
+      setOperationError(errorMessage(deleteError))
     } finally {
       setSaving(false)
     }

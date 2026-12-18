@@ -12,7 +12,7 @@ Run app and Vite+ commands from `_bmad-ui/`, where the app's `package.json`, `pn
 
 `vp <name>` runs a built-in command. `vp run <name>` runs a `package.json` script or a `vite.config.ts` task. Scripts cannot overwrite built-ins, so `vp dev` and `vp run dev` may do different things. Check `package.json` and `vite.config.ts` first, and run `vp run <name>` when the project defines a script or task with that name.
 
-This project defines no `vite.config.ts` `run.tasks` and no `test` script in `_bmad-ui/package.json`. In `_bmad-ui/vite.config.ts`, `check: { fmt: false, lint: false }` disables the fmt and lint steps of `vp check`, and `lint.options.typeAware` and `lint.options.typeCheck` are not enabled, so `vp check` runs none of the three. Run `vp run check` (`pnpm run check`) for the full validation gate instead. Likewise, `vp build` skips the `tsc --noEmit` step included in `vp run build`, and `vp test` runs Vitest only, without the Node session-lifecycle test in `check:tests`.
+This project defines no `vite.config.ts` `run.tasks` and no `test` script in `_bmad-ui/package.json`. Run `vp run check` (`pnpm run check`) for the full validation gate: Vite+ linting and formatting via Oxlint and Oxfmt (`pnpm run check:lint`), TypeScript (`check:types`), Vitest plus the Node session-lifecycle test (`check:tests`), and a type-checked production build (`build`). Lint and format rules live in the `lint` and `fmt` blocks of `_bmad-ui/vite.config.ts`; run `pnpm exec vp lint` and `pnpm exec vp fmt --check` for standalone checks (`vp lint --fix` and `vp fmt` apply fixes). `vp check` runs the Vite+ format, lint, and type-check steps enabled in `_bmad-ui/vite.config.ts`. Likewise, `vp build` skips the `tsc --noEmit` step included in `vp run build`, and `vp test` runs Vitest only, without the Node session-lifecycle test in `check:tests`.
 
 ## Imports
 
@@ -32,7 +32,7 @@ release. Add a tool name to select part of the graph. For example, run
 ## Review Checklist
 
 - [ ] Run `vp install` (or `pnpm install`) in `_bmad-ui/` after pulling remote changes and before getting started.
-- [ ] Run `vp run check` (`pnpm run check`) to validate changes: Biome lint (`check:lint`), TypeScript (`check:types`), Vitest plus the Node session-lifecycle test (`check:tests`), and a type-checked production build (`build`). For faster iteration, `vp test` runs Vitest only; `vp check` runs no format, lint, or type checks with this repo's config and does not validate changes.
+- [ ] Run `vp run check` (`pnpm run check`) to validate changes: Vite+ lint and format checks (`check:lint`), TypeScript (`check:types`), Vitest plus the Node session-lifecycle test (`check:tests`), and a type-checked production build (`build`). For faster iteration, `vp test` runs Vitest only; `vp check` runs only the format, lint, and type-check steps enabled in `_bmad-ui/vite.config.ts` and does not replace the full project gate.
 - [ ] Run `vp run check:e2e` when browser journeys change (Playwright in a Testcontainers container; requires Docker), and `vp run check:oracles` for the configured TanStack Oracle checks.
 - [ ] If setup, runtime, or package-manager behavior looks wrong, run `vp env doctor` (requires the global Vite+ CLI; not included in the project-local `vite-plus` package) and include its output when asking for help.
 
