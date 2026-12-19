@@ -1,4 +1,5 @@
 import { existsSync } from "node:fs"
+import type { Dirent } from "node:fs"
 import { mkdir, readdir, readFile, realpath, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { getProjectPaths } from "../paths.ts"
@@ -12,6 +13,17 @@ import {
 import { SPRINT_STORY_STATUS_REGEX } from "../sprint/index.ts"
 import type { AgentSession, AnalyticsCostingData, SessionAnalyticsData } from "./costing.ts"
 import { parseTokenUsageFromLog } from "./costing.ts"
+
+type PersistedAcpAnalyticsSession = {
+  id?: unknown
+  status?: unknown
+  createdAt?: unknown
+  endedAt?: unknown
+  agentSessionId?: unknown
+  lastError?: unknown
+  harnessId?: unknown
+  harnessLabel?: unknown
+}
 
 export function getAnalyticsStorePath(
   projectPaths: ReturnType<typeof getProjectPaths> = getProjectPaths()
@@ -156,7 +168,18 @@ export async function parseRuntimeStateRobust(): Promise<RuntimeState | null> {
 export async function readAnalyticsStore(
   projectPaths: ReturnType<typeof getProjectPaths> = getProjectPaths()
 ): Promise<AnalyticsStore> {
-  return readAnalyticsStoreFromPaths(getAnalyticsStorePaths(projectPaths))
+  const store = await readAnalyticsStoreFromPaths(getAnalyticsStorePaths(projectPaths))
+  const acpSessions = await readAcpAnalyticsSessions(projectPaths)
+  if (Object.keys(acpSessions).length === 0) {
+    return store
+  }
+  return {
+    ...store,
+    sessions: {
+      ...store.sessions,
+      ...acpSessions,
+    },
+  }
 }
 
 async function readAnalyticsStoreFromPaths(
@@ -225,6 +248,79 @@ async function readAnalyticsStoreFromPaths(
     sessions: normalized,
     costing,
   }
+}
+
+function normalizeAcpAnalyticsSession(value: unknown): SessionAnalyticsData | null {
+  if (!value || typeof value !== "object") {
+    return null
+  }
+  const session = value as PersistedAcpAnalyticsSession
+  const sessionId = typeof session.id === "string" && session.id.trim().length > 0 ? session.id : null
+  if (!sessionId) {
+    return null
+  }
+  const status = typeof session.status === "string" && session.status.trim().length > 0 ? session.status : "unknown"
+  const startedAt = typeof session.createdAt === "string" ? session.createdAt : ""
+  const endedAt = typeof session.endedAt === "string" && session.endedAt.trim().length > 0 ? session.endedAt : null
+  const acpSessionId =
+    typeof session.agentSessionId === "string" && session.agentSessionId.trim().length > 0
+      ? session.agentSessionId
+      : null
+  const error =
+    typeof session.lastError === "string" && session.lastError.trim().length > 0 ? session.lastError : null
+  const harnessLabel =
+    typeof session.harnessLabel === "string" && session.harnessLabel.trim().length > 0
+      ? session.harnessLabel
+      : null
+  const harnessId =
+    typeof session.harnessId === "string" && session.harnessId.trim().length > 0 ? session.harnessId : null
+
+  return {
+    sessionId,
+    storyId: null,
+    epicId: null,
+    skill: harnessLabel ?? harnessId ?? "acp-session",
+    model: "unknown",
+    status,
+    startedAt,
+    endedAt,
+    acpSessionId,
+    error,
+    usage: null,
+  }
+}
+
+async function readAcpAnalyticsSessions(
+  projectPaths: ReturnType<typeof getProjectPaths> = getProjectPaths()
+): Promise<Record<string, SessionAnalyticsData>> {
+  const sessionsDir = path.join(projectPaths.projectDataDirectory, "agents", "acp-sessions")
+  let entries: Dirent[]
+  try {
+    entries = await readdir(sessionsDir, { withFileTypes: true })
+  } catch (error) {
+    if (error instanceof Error && "code" in error && (error as NodeJS.ErrnoException).code === "ENOENT") {
+      return {}
+    }
+    return {}
+  }
+
+  const sessions: Record<string, SessionAnalyticsData> = {}
+  for (const entry of entries) {
+    if (!entry.isDirectory()) {
+      continue
+    }
+    const sessionPath = path.join(sessionsDir, entry.name, "session.json")
+    try {
+      const raw = JSON.parse(await readFile(sessionPath, "utf8")) as unknown
+      const normalized = normalizeAcpAnalyticsSession(raw)
+      if (normalized) {
+        sessions[normalized.sessionId] = normalized
+      }
+    } catch {
+      // Ignore unreadable or malformed ACP session files; analytics is best-effort.
+    }
+  }
+  return sessions
 }
 
 export async function persistAnalyticsStore(

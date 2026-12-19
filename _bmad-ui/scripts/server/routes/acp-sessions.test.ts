@@ -4827,4 +4827,30 @@ describe("ACP session API", () => {
       else process.env.XDG_DATA_HOME = previousXdgDataHome;
     }
   }, 15_000);
+
+  it("persists and updates an ACP session data file", async () => {
+    const previousXdgDataHome = process.env.XDG_DATA_HOME;
+    const userDataHome = await mkdtemp(path.join(tmpdir(), "bmad-ui-acp-persist-"));
+    temporaryRoots.push(userDataHome);
+    process.env.XDG_DATA_HOME = userDataHome;
+    const manager = new AcpSessionManager();
+    sessionManagers.add(manager);
+    try {
+      const fixture = await createFixture("stream", manager);
+      setActiveProjectRoot(fixture.projectRoot);
+      const state = await manager.start(fixture.harness, fixture.projectRoot);
+      const projectDataDirectory = resolveProjectDataDirectory(fixture.projectRoot);
+      const sessionPath = path.join(projectDataDirectory, "agents", "acp-sessions", state.id, "session.json");
+      const persisted = JSON.parse(await readFile(sessionPath, "utf8")) as { id: string; status: string };
+      expect(persisted.id).toBe(state.id);
+      expect(["starting", "active"]).toContain(persisted.status);
+      await manager.shutdown();
+      const afterShutdown = JSON.parse(await readFile(sessionPath, "utf8")) as { status: string };
+      expect(["closed", "failed", "stopping"]).toContain(afterShutdown.status);
+    } finally {
+      await manager.shutdown().catch(() => undefined);
+      if (previousXdgDataHome === undefined) delete process.env.XDG_DATA_HOME;
+      else process.env.XDG_DATA_HOME = previousXdgDataHome;
+    }
+  }, 15_000);
 });

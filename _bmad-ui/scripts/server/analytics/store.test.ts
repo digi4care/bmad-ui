@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 import { getProjectPaths } from "../paths.ts";
 import { getActiveProjectRoot, setActiveProjectRoot } from "../project-context.ts";
+import { resolveProjectDataDirectory } from "../platform-paths.ts";
 import {
   backfillAnalyticsStore,
   getAnalyticsStorePath,
@@ -225,5 +226,53 @@ describe("analytics persistence migration", () => {
     expect(osBackedStore.sessions).toEqual({});
     expect(await readFile(legacyAnalyticsPath)).toEqual(legacyAnalyticsBytes);
     expect(await readFile(legacyLogPath)).toEqual(legacyLogBytes);
+  });
+
+  it("surfaces a synthetic ACP session through project analytics without Copilot logs", async () => {
+    tempDirectory = await mkdtemp(path.join(os.tmpdir(), "bmad-acp-analytics-"));
+    const projectARoot = path.join(tempDirectory, "project-a");
+    const projectBRoot = path.join(tempDirectory, "project-b");
+    process.env.XDG_DATA_HOME = path.join(tempDirectory, "user-data");
+    setActiveProjectRoot(projectARoot);
+
+    const projectADataDir = resolveProjectDataDirectory(projectARoot);
+    const acpSessionId = "acp-session-a";
+    const acpSessionDir = path.join(projectADataDir, "agents", "acp-sessions", acpSessionId);
+    await mkdir(acpSessionDir, { recursive: true });
+    const initialAcpSession = {
+      id: acpSessionId,
+      harnessId: "harness-a",
+      harnessLabel: "ACP Harness",
+      projectRoot: projectARoot,
+      status: "closed",
+      createdAt: "2025-01-01T00:00:00.000Z",
+      endedAt: "2025-01-01T00:01:00.000Z",
+      agentSessionId: "agent-123",
+      lastError: null,
+    };
+    await writeFile(path.join(acpSessionDir, "session.json"), JSON.stringify(initialAcpSession));
+    await writeFile(path.join(acpSessionDir, "events.jsonl"), `${JSON.stringify({ type: "session_status", status: "closed" })}\n`);
+
+    const projectAStore = await readAnalyticsStore();
+    expect(projectAStore.sessions[acpSessionId]).toMatchObject({
+      sessionId: acpSessionId,
+      status: "closed",
+      startedAt: "2025-01-01T00:00:00.000Z",
+      endedAt: "2025-01-01T00:01:00.000Z",
+      acpSessionId: "agent-123",
+    });
+
+    const updatedAcpSession = { ...initialAcpSession, status: "failed", lastError: "boom" };
+    await writeFile(path.join(acpSessionDir, "session.json"), JSON.stringify(updatedAcpSession));
+    const updatedStore = await readAnalyticsStore();
+    expect(updatedStore.sessions[acpSessionId]).toMatchObject({
+      sessionId: acpSessionId,
+      status: "failed",
+      error: "boom",
+    });
+
+    setActiveProjectRoot(projectBRoot);
+    const projectBStore = await readAnalyticsStore();
+    expect(projectBStore.sessions[acpSessionId]).toBeUndefined();
   });
 });
