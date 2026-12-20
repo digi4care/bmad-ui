@@ -317,6 +317,50 @@ type AcpUsageCacheEntry = {
 
 const acpUsageCache = new Map<string, AcpUsageCacheEntry>()
 
+const ACP_PROJECT_CACHE_MAX = 8
+const acpProjectSessionsDirLru: string[] = []
+
+function pruneAcpProjectCache(
+  sessionsDir: string,
+  activeSessionDirs?: ReadonlySet<string>
+): void {
+  const prefix = `${sessionsDir}${path.sep}`
+  for (const key of acpSessionCache.keys()) {
+    if (
+      (key === sessionsDir || key.startsWith(prefix)) &&
+      (!activeSessionDirs || !activeSessionDirs.has(key))
+    ) {
+      acpSessionCache.delete(key)
+    }
+  }
+  for (const key of acpUsageCache.keys()) {
+    if (key === sessionsDir || key.startsWith(prefix)) {
+      const sessionDir = path.dirname(key)
+      if (!activeSessionDirs || !activeSessionDirs.has(sessionDir)) {
+        acpUsageCache.delete(key)
+      }
+    }
+  }
+}
+
+function forgetAcpProjectSessionsDir(sessionsDir: string): void {
+  const existing = acpProjectSessionsDirLru.indexOf(sessionsDir)
+  if (existing !== -1) {
+    acpProjectSessionsDirLru.splice(existing, 1)
+  }
+}
+
+function touchAcpProjectSessionsDir(sessionsDir: string): void {
+  forgetAcpProjectSessionsDir(sessionsDir)
+  acpProjectSessionsDirLru.push(sessionsDir)
+  while (acpProjectSessionsDirLru.length > ACP_PROJECT_CACHE_MAX) {
+    const evicted = acpProjectSessionsDirLru.shift()
+    if (evicted) {
+      pruneAcpProjectCache(evicted)
+    }
+  }
+}
+
 async function readAcpUsageFromEvents(eventsPath: string): Promise<AcpUsageData | null> {
   let fileStat: { mtimeMs: number; size: number }
   try {
@@ -483,17 +527,21 @@ async function readAcpAnalyticsSessions(
     entries = await readdir(sessionsDir, { withFileTypes: true })
   } catch (error) {
     if (error instanceof Error && "code" in error && (error as NodeJS.ErrnoException).code === "ENOENT") {
+      pruneAcpProjectCache(sessionsDir)
+      forgetAcpProjectSessionsDir(sessionsDir)
       return {}
     }
     return {}
   }
 
+  const activeSessionDirs = new Set<string>()
   const sessions: Record<string, SessionAnalyticsData> = {}
   for (const entry of entries) {
     if (!entry.isDirectory()) {
       continue
     }
     const sessionDir = path.join(sessionsDir, entry.name)
+    activeSessionDirs.add(sessionDir)
     const sessionPath = path.join(sessionDir, "session.json")
     const normalized = await readAcpSessionAnalytics(
       sessionDir,
@@ -504,6 +552,8 @@ async function readAcpAnalyticsSessions(
       sessions[normalized.sessionId] = normalized
     }
   }
+  pruneAcpProjectCache(sessionsDir, activeSessionDirs)
+  touchAcpProjectSessionsDir(sessionsDir)
   return sessions
 }
 

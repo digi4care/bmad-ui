@@ -19,7 +19,11 @@ import {
 import { withProjectTransition } from "../project-registry.ts"
 import { parseJsonBody } from "./utils.ts"
 import * as bridge from "../acp-workflow-bridge.ts"
-import { acpSessionManager } from "../acp-session-manager.ts"
+import {
+  acpSessionManager,
+  AcpSessionInactiveError,
+  AcpSessionNotFoundError,
+} from "../acp-session-manager.ts"
 import type { HarnessRuntimeConfig } from "../harness-registry.ts"
 
 const ORCHESTRATOR_INPUT_PATH_REGEX = /^\/api\/orchestrator\/input$/
@@ -234,26 +238,41 @@ export async function handleOrchestratorRoutes(
   if (requestUrl.pathname === "/api/orchestrator/stop" && req.method === "POST") {
     ensureRunningProcessStateIsFresh()
 
+    let acpCancelError: unknown = null
     if (bridge.runningOrchestratorAcpSessionId) {
+      const sessionId = bridge.runningOrchestratorAcpSessionId
       try {
-        await acpSessionManager.cancel(bridge.runningOrchestratorAcpSessionId)
+        await acpSessionManager.cancel(sessionId)
         bridge.setRunningOrchestratorAcpSessionId(null)
       } catch (error) {
-        const message =
-          error instanceof Error && error.message.trim().length > 0
-            ? error.message
-            : "Failed to cancel ACP session."
-        res.writeHead(502, { "Content-Type": "application/json" })
-        res.end(JSON.stringify({ error: message }))
-        return true
+        if (
+          error instanceof AcpSessionNotFoundError ||
+          error instanceof AcpSessionInactiveError
+        ) {
+          bridge.setRunningOrchestratorAcpSessionId(null)
+        } else {
+          acpCancelError = error
+        }
       }
     }
+
     if (runningProcess) {
       runningProcess.kill()
       setRunningProcess(null)
       setRunningProcessCanAcceptInput(false)
       setRunningProcessKind(null)
     }
+
+    if (acpCancelError) {
+      const message =
+        acpCancelError instanceof Error && acpCancelError.message.trim().length > 0
+          ? acpCancelError.message
+          : "Failed to cancel ACP session."
+      res.writeHead(502, { "Content-Type": "application/json" })
+      res.end(JSON.stringify({ error: message }))
+      return true
+    }
+
     res.writeHead(200, { "Content-Type": "application/json" })
     res.end(JSON.stringify({ status: "stopped" }))
     return true
