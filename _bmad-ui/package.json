@@ -24,7 +24,7 @@
     "test:e2e:acp-omp": "node scripts/run-acp-omp-provider-testcontainers.mjs"
   },
   "dependencies": {
-    "@agentclientprotocol/sdk": "2.12.1",
+    "@agentclientprotocol/sdk": "2.15.0",
     "@napi-rs/keyring": "2.1.2",
     "@tanstack/react-query": "5.108.7",
     "@tanstack/react-query-devtools": "5.108.7",
