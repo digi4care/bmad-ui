@@ -666,4 +666,111 @@ describe("launcher and process-tree lifecycle", () => {
     releaseAllWindowsJobHelpers()
   })
 
+  it("retries a transient EPERM rename failure while writing the instance record", {
+    timeout: 35_000,
+  }, async () => {
+    await ensureBuiltUiFixture()
+    const root = await temporaryRoot()
+    const env = {
+      ...process.env,
+      HOME: root,
+      XDG_DATA_HOME: path.join(root, "data"),
+      XDG_CONFIG_HOME: path.join(root, "config"),
+      APPDATA: root,
+      LOCALAPPDATA: root,
+    }
+    const { dataDir } = resolveUserDirectories({ homeDirectory: root, env })
+    const portProbe = createServer()
+    await new Promise((resolve) => portProbe.listen(0, "127.0.0.1", resolve))
+    const port = portProbe.address().port
+    await new Promise((resolve, reject) =>
+      portProbe.close((error) => (error ? reject(error) : resolve()))
+    )
+    const sentinelPath = path.join(root, "rename-injected.txt")
+    const preloadPath = path.join(root, "fail-rename-once.mjs")
+    await writeFile(
+      preloadPath,
+      'import { writeFileSync } from "node:fs";\n' +
+      'if (process.argv[1]?.endsWith("bmad-ui.mjs")) {\n' +
+        '  const binding = process.binding("fs");\n' +
+        '  const original = binding.rename;\n' +
+        '  let failed = false;\n' +
+        '  binding.rename = function (oldPath, newPath, callback) {\n' +
+        '    if (!failed && typeof oldPath === "string" && oldPath.endsWith(".tmp") && typeof newPath === "string" && newPath.endsWith("instance.json")) {\n' +
+        '      failed = true;\n' +
+        '      const sentinelPath = process.env.BMAD_UI_RENAME_SENTINEL;\n' +
+        '      if (sentinelPath) {\n' +
+        '        try { writeFileSync(sentinelPath, "1\\n", { flag: "w" }); } catch {}\n' +
+        '      }\n' +
+        '      const error = new Error("EPERM: operation not permitted, rename");\n' +
+        '      error.code = "EPERM";\n' +
+        '      if (typeof callback === "function") {\n' +
+        '        process.nextTick(() => callback(error));\n' +
+        '        return;\n' +
+        '      }\n' +
+        '      throw error;\n' +
+        '    }\n' +
+        '    return original.call(this, oldPath, newPath, callback);\n' +
+        '  };\n' +
+        '}\n'
+    )
+    env.BMAD_UI_RENAME_SENTINEL = sentinelPath
+    env.NODE_OPTIONS = [env.NODE_OPTIONS, `--import=${pathToFileURL(preloadPath).href}`]
+      .filter(Boolean)
+      .join(" ")
+    const instancePath = path.join(dataDir, "instance.json")
+    let child
+    let stderr = ""
+    try {
+      child = spawn(process.execPath, [launcherPath, "start", "--port", String(port)], {
+        env,
+        stdio: ["ignore", "pipe", "pipe"],
+      })
+      child.stderr.setEncoding("utf8")
+      child.stderr.on("data", (chunk) => {
+        stderr += chunk
+      })
+      const exitCode = await new Promise((resolve, reject) => {
+        child.once("error", reject)
+        child.once("close", (code) => resolve(code))
+      })
+      assert.equal(exitCode, 0, stderr)
+      const record = JSON.parse(await readFile(instancePath, "utf8"))
+      assert.equal(Number.isInteger(record.pid), true, "instance record must contain an integer pid")
+      assert.equal(
+        await readFile(sentinelPath, "utf8"),
+        "1\n",
+        "transient EPERM injection must have occurred"
+      )
+    } finally {
+      try {
+        const record = JSON.parse(await readFile(instancePath, "utf8"))
+        if (record?.controlSecret) {
+          await fetch(`http://127.0.0.1:${port}/__bmad/control/shutdown`, {
+            method: "POST",
+            headers: { "X-Bmad-UI-Control": record.controlSecret },
+          }).catch(() => undefined)
+          const shutdownDeadline = Date.now() + 5_000
+          while (Date.now() < shutdownDeadline) {
+            const statusResponse = await fetch(`http://127.0.0.1:${port}/__bmad/control/status`, {
+              headers: { "X-Bmad-UI-Control": record.controlSecret },
+              signal: AbortSignal.timeout(250),
+            }).catch(() => null)
+            if (!statusResponse) break
+            await new Promise((resolve) => setTimeout(resolve, 50))
+          }
+        }
+      } catch {
+        // No instance record was written.
+      }
+      if (child?.pid) {
+        try {
+          process.kill(child.pid)
+        } catch {
+          // Already exited.
+        }
+      }
+    }
+  })
+
 })
