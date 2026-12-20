@@ -26,6 +26,17 @@ export type TokenUsageData = {
   tokensCached: number
   totalTokens: number
 }
+export type AcpUsageCostData = {
+  amount: number
+  currency: string
+  _meta?: Record<string, unknown> | null
+}
+
+export type AcpUsageData = {
+  used: number
+  size: number
+  cost?: AcpUsageCostData | null
+}
 
 export type SessionAnalyticsData = {
   sessionId: string
@@ -37,6 +48,7 @@ export type SessionAnalyticsData = {
   startedAt: string
   endedAt: string | null
   usage?: TokenUsageData | null
+  acpUsage?: AcpUsageData | null
   gitAutomation?: {
     enabled: boolean
     status: "off" | "unavailable" | "awaiting" | "running" | "done" | "skipped" | "failed"

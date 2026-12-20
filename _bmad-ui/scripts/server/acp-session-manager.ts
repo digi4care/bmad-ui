@@ -1525,7 +1525,7 @@ export class AcpSessionManager {
     void this.runPrompt(session, message).finally(resolve)
   }
 
-  cancel(id: string): void {
+  async cancel(id: string): Promise<void> {
     const session = this.sessions.get(id)
     if (!session) {
       if (this.archivedSessions.has(id)) throw new AcpSessionInactiveError()
@@ -1535,10 +1535,10 @@ export class AcpSessionManager {
     if (session.state.status !== "active" || !session.connection || !agentSessionId) {
       throw new AcpSessionInactiveError()
     }
+    await session.connection.agent.notify(acp.methods.agent.session.cancel, {
+      sessionId: agentSessionId,
+    })
     session.cancelRequested = true
-    void session.connection.agent
-      .notify(acp.methods.agent.session.cancel, { sessionId: agentSessionId })
-      .catch(() => undefined)
   }
 
   async setMode(id: string, modeId: string): Promise<void> {

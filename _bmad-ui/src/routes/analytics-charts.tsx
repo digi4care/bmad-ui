@@ -485,12 +485,20 @@ const QUALITY_COLOR_NOOUTPUT = "#6b7280" // var(--status-backlog)
 // ── Quality chart builders ─────────────────────────────────────────
 
 export function buildOneShotRateBySkillOption(quality: AnalyticsQuality): ChartOption {
-  const rate = (v: { oneShot: number; sessions: number }) =>
-    v.sessions > 0 ? v.oneShot / v.sessions : 0
-  const sorted = Object.entries(quality.bySkill).sort(([, a], [, b]) => rate(b) - rate(a))
-  const names = sorted.map(([k]) => k)
-  const rates = sorted.map(([, v]) => rate(v))
-  const sessions = sorted.map(([, v]) => v.sessions)
+  const entries = Object.entries(quality.bySkill).map(([name, value]) => {
+    const known = value.outcomeSessions ?? 0
+    return {
+      name,
+      known,
+      total: value.sessions,
+      rate: known > 0 ? value.oneShot / known : null,
+    }
+  })
+  entries.sort((a, b) => (b.rate ?? -1) - (a.rate ?? -1))
+  const names = entries.map((entry) => entry.name)
+  const rates = entries.map((entry) => entry.rate)
+  const outcomeSessions = entries.map((entry) => entry.known)
+  const totalSessions = entries.map((entry) => entry.total)
 
   return {
     ...buildBaseChartOption(),
@@ -501,8 +509,12 @@ export function buildOneShotRateBySkillOption(quality: AnalyticsQuality): ChartO
       formatter: (params: unknown) => {
         const p = params as Array<{ dataIndex: number }>
         const idx = p[0].dataIndex
-        const pct = Math.round(rates[idx] * 100)
-        return `${names[idx]}<br/>${pct}% one-shot (${sessions[idx]} sessions)`
+        const known = outcomeSessions[idx]
+        if (known === 0) {
+          return `${names[idx]}<br/>Unavailable (${totalSessions[idx]} sessions, 0 known outcomes)`
+        }
+        const pct = Math.round((rates[idx] ?? 0) * 100)
+        return `${names[idx]}<br/>${pct}% one-shot (${known} known outcomes, ${totalSessions[idx]} sessions)`
       },
     },
     xAxis: {
@@ -534,12 +546,20 @@ export function buildOneShotRateBySkillOption(quality: AnalyticsQuality): ChartO
 }
 
 export function buildOneShotRateByModelOption(quality: AnalyticsQuality): ChartOption {
-  const rate = (v: { oneShot: number; sessions: number }) =>
-    v.sessions > 0 ? v.oneShot / v.sessions : 0
-  const sorted = Object.entries(quality.byModel).sort(([, a], [, b]) => rate(b) - rate(a))
-  const names = sorted.map(([k]) => k)
-  const rates = sorted.map(([, v]) => rate(v))
-  const sessions = sorted.map(([, v]) => v.sessions)
+  const entries = Object.entries(quality.byModel).map(([name, value]) => {
+    const known = value.outcomeSessions ?? 0
+    return {
+      name,
+      known,
+      total: value.sessions,
+      rate: known > 0 ? value.oneShot / known : null,
+    }
+  })
+  entries.sort((a, b) => (b.rate ?? -1) - (a.rate ?? -1))
+  const names = entries.map((entry) => entry.name)
+  const rates = entries.map((entry) => entry.rate)
+  const outcomeSessions = entries.map((entry) => entry.known)
+  const totalSessions = entries.map((entry) => entry.total)
 
   return {
     ...buildBaseChartOption(),
@@ -550,8 +570,12 @@ export function buildOneShotRateByModelOption(quality: AnalyticsQuality): ChartO
       formatter: (params: unknown) => {
         const p = params as Array<{ dataIndex: number }>
         const idx = p[0].dataIndex
-        const pct = Math.round(rates[idx] * 100)
-        return `${names[idx]}<br/>${pct}% one-shot (${sessions[idx]} sessions)`
+        const known = outcomeSessions[idx]
+        if (known === 0) {
+          return `${names[idx]}<br/>Unavailable (${totalSessions[idx]} sessions, 0 known outcomes)`
+        }
+        const pct = Math.round((rates[idx] ?? 0) * 100)
+        return `${names[idx]}<br/>${pct}% one-shot (${known} known outcomes, ${totalSessions[idx]} sessions)`
       },
     },
     xAxis: {

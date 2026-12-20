@@ -51,7 +51,7 @@ describe("overview API surfaces ACP analytics sessions", () => {
     expect(acpSession).toMatchObject({
       id: acpSessionId,
       status: "closed",
-      acpSessionId: "agent-123",
+      acpSessionId: acpSessionId,
     });
   });
 });

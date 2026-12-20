@@ -19,6 +19,7 @@ import {
 import { withProjectTransition } from "../project-registry.ts"
 import { parseJsonBody } from "./utils.ts"
 import * as bridge from "../acp-workflow-bridge.ts"
+import { acpSessionManager } from "../acp-session-manager.ts"
 import type { HarnessRuntimeConfig } from "../harness-registry.ts"
 
 const ORCHESTRATOR_INPUT_PATH_REGEX = /^\/api\/orchestrator\/input$/
@@ -75,8 +76,6 @@ export async function handleOrchestratorRoutes(
 
     let harnessConfigError = false
     try {
-      // Dynamic import matches existing route usage in this file.
-      const { acpSessionManager } = await import("../acp-session-manager.ts")
       const session = await withProjectTransition(async () => {
         const { projectRoot } = getProjectPaths()
         let harness: HarnessRuntimeConfig
@@ -136,7 +135,6 @@ export async function handleOrchestratorRoutes(
         return true
       }
       try {
-        const { acpSessionManager } = await import("../acp-session-manager.ts")
         acpSessionManager.enqueuePrompt(bridge.runningOrchestratorAcpSessionId, message)
         res.writeHead(202, { "Content-Type": "application/json" })
         res.end(JSON.stringify({ status: "sent" }))
@@ -238,12 +236,17 @@ export async function handleOrchestratorRoutes(
 
     if (bridge.runningOrchestratorAcpSessionId) {
       try {
-        const { acpSessionManager } = await import("../acp-session-manager.ts")
-        acpSessionManager.cancel(bridge.runningOrchestratorAcpSessionId)
-      } catch {
-        // ignore
+        await acpSessionManager.cancel(bridge.runningOrchestratorAcpSessionId)
+        bridge.setRunningOrchestratorAcpSessionId(null)
+      } catch (error) {
+        const message =
+          error instanceof Error && error.message.trim().length > 0
+            ? error.message
+            : "Failed to cancel ACP session."
+        res.writeHead(502, { "Content-Type": "application/json" })
+        res.end(JSON.stringify({ error: message }))
+        return true
       }
-      bridge.setRunningOrchestratorAcpSessionId(null)
     }
     if (runningProcess) {
       runningProcess.kill()

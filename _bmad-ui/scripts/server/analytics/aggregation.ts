@@ -109,11 +109,74 @@ export function normalizeToAgentSession(entry: Record<string, unknown>): AgentSe
  * has story info & proper status) and enriches it with token data from
  * the UUID entry.
  */
+function mergeSessionUsage(
+  primary: SessionAnalyticsData,
+  secondary: SessionAnalyticsData
+): void {
+  const primaryUsage = primary.usage ?? null
+  const secondaryUsage = secondary.usage ?? null
+  if (!secondaryUsage) {
+    return
+  }
+  if (!primaryUsage) {
+    primary.usage = { ...secondaryUsage }
+    return
+  }
+  primary.usage = {
+    ...primaryUsage,
+    tokensIn: Math.max(primaryUsage.tokensIn, secondaryUsage.tokensIn),
+    tokensOut: Math.max(primaryUsage.tokensOut, secondaryUsage.tokensOut),
+    tokensCached: Math.max(primaryUsage.tokensCached ?? 0, secondaryUsage.tokensCached ?? 0),
+    totalTokens: Math.max(primaryUsage.totalTokens, secondaryUsage.totalTokens),
+    requests: Math.max(primaryUsage.requests, secondaryUsage.requests),
+  }
+}
+
+function mergeLinkedAcpSession(
+  primary: SessionAnalyticsData,
+  acpRecord: SessionAnalyticsData
+): void {
+  mergeSessionUsage(primary, acpRecord)
+  if (!primary.acpUsage && acpRecord.acpUsage) {
+    primary.acpUsage = acpRecord.acpUsage
+  }
+  if (!primary.acpSessionId && acpRecord.acpSessionId) {
+    primary.acpSessionId = acpRecord.acpSessionId
+  }
+  if (!primary.startedAt && acpRecord.startedAt) {
+    primary.startedAt = acpRecord.startedAt
+  }
+  if (!primary.endedAt && acpRecord.endedAt) {
+    primary.endedAt = acpRecord.endedAt
+  }
+}
+
 export function deduplicateSessions(sessions: SessionAnalyticsData[]): SessionAnalyticsData[] {
+  const byId = new Map<string, SessionAnalyticsData>()
+  for (const session of sessions) {
+    byId.set(session.sessionId, session)
+  }
+
+  const consumedAcpIds = new Set<string>()
+  for (const session of sessions) {
+    const linkedAcpId = session.acpSessionId?.trim()
+    if (!linkedAcpId || session.sessionId === linkedAcpId) {
+      continue
+    }
+    const acpRecord = byId.get(linkedAcpId)
+    if (!acpRecord || consumedAcpIds.has(acpRecord.sessionId)) {
+      continue
+    }
+    mergeLinkedAcpSession(session, acpRecord)
+    consumedAcpIds.add(acpRecord.sessionId)
+  }
+
+  const dedupInput = sessions.filter((session) => !consumedAcpIds.has(session.sessionId))
+
   const workflowSessions: SessionAnalyticsData[] = []
   const uuidSessions: SessionAnalyticsData[] = []
 
-  for (const s of sessions) {
+  for (const s of dedupInput) {
     if (s.sessionId.startsWith("workflow-")) {
       workflowSessions.push(s)
     } else {
@@ -205,6 +268,7 @@ const DELIVERED_OUTCOMES = ["pushed", "committed", "delivered"] as const
 
 type QualityMetricsAccumulator = {
   sessions: number
+  outcomeSessions: number
   delivered: number
   oneShot: number
   corrected: number
@@ -219,6 +283,7 @@ type QualityMetricsAccumulator = {
 
 type QualityMetricsOut = {
   sessions: number
+  outcomeSessions: number
   delivered: number
   oneShot: number
   corrected: number
@@ -233,6 +298,7 @@ type QualityBySkillModelOut = QualityMetricsOut & { oneShotRate: number }
 function zeroQualityAccumulator(): QualityMetricsAccumulator {
   return {
     sessions: 0,
+    outcomeSessions: 0,
     delivered: 0,
     oneShot: 0,
     corrected: 0,
@@ -249,6 +315,7 @@ function zeroQualityAccumulator(): QualityMetricsAccumulator {
 function finalizeMetrics(acc: QualityMetricsAccumulator): QualityMetricsOut {
   return {
     sessions: acc.sessions,
+    outcomeSessions: acc.outcomeSessions,
     delivered: acc.delivered,
     oneShot: acc.oneShot,
     corrected: acc.corrected,
@@ -261,7 +328,10 @@ function finalizeMetrics(acc: QualityMetricsAccumulator): QualityMetricsOut {
 
 function finalizeSkillModel(acc: QualityMetricsAccumulator): QualityBySkillModelOut {
   const base = finalizeMetrics(acc)
-  return { ...base, oneShotRate: base.sessions > 0 ? base.oneShot / base.sessions : 0 }
+  return {
+    ...base,
+    oneShotRate: base.outcomeSessions > 0 ? base.oneShot / base.outcomeSessions : 0,
+  }
 }
 
 function accumulateSession(acc: QualityMetricsAccumulator, session: SessionAnalyticsData): void {
@@ -271,6 +341,11 @@ function accumulateSession(acc: QualityMetricsAccumulator, session: SessionAnaly
   const isDelivered =
     outcome !== null && (DELIVERED_OUTCOMES as readonly string[]).includes(outcome)
   const isAbortedOutcome = outcome === "aborted"
+  const hasKnownOutcome = outcome != null
+
+  if (hasKnownOutcome) {
+    acc.outcomeSessions++
+  }
 
   if (isDelivered) {
     acc.delivered++

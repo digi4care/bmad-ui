@@ -259,7 +259,7 @@ describe("analytics persistence migration", () => {
       status: "closed",
       startedAt: "2025-01-01T00:00:00.000Z",
       endedAt: "2025-01-01T00:01:00.000Z",
-      acpSessionId: "agent-123",
+      acpSessionId: "acp-session-a",
     });
 
     const updatedAcpSession = { ...initialAcpSession, status: "failed", lastError: "boom" };

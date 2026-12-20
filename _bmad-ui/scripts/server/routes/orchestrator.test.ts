@@ -5,6 +5,7 @@ import path from "node:path";
 import { Readable } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { setRunningOrchestratorAcpSessionId } from "../acp-workflow-bridge.ts";
+import * as orchestratorBridge from "../acp-workflow-bridge.ts";
 import { acpSessionManager } from "../acp-session-manager.ts";
 import { setActiveProjectRoot } from "../project-context.ts";
 import { ProjectRegistry, withProjectTransition } from "../project-registry.ts";
@@ -577,7 +578,7 @@ describe("planned stage ACP lifecycle", () => {
     );
     expect(detail.json().session).toMatchObject({
       id: sessionId,
-      userMessages: expect.arrayContaining([expect.objectContaining({ text: followUpMessage })]),
+      userMessages: [],
     });
   }, 10_000);
 
@@ -639,4 +640,21 @@ describe("planned stage ACP lifecycle", () => {
     );
     expect(detail.json().session).toMatchObject({ model: "model-a" });
   }, 10_000);
+});
+describe("orchestrator stop cancellation", () => {
+  it("does not report success when ACP cancellation fails", async () => {
+    const sessionId = "running-orchestrator-session";
+    const fixture = await createAcpFixture();
+    orchestratorBridge.setRunningOrchestratorAcpSessionId(sessionId);
+    const cancel = vi.spyOn(acpSessionManager, "cancel").mockRejectedValue(new Error("cancel failed"));
+
+    try {
+      const result = await callApi("POST", "/api/orchestrator/stop", {}, fixture.registry);
+      expect(result.statusCode).toBeGreaterThanOrEqual(400);
+      expect(orchestratorBridge.runningOrchestratorAcpSessionId).toBe(sessionId);
+    } finally {
+      cancel.mockRestore();
+      orchestratorBridge.setRunningOrchestratorAcpSessionId(null);
+    }
+  });
 });

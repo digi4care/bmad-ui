@@ -340,6 +340,7 @@ export type SessionOutcome =
 
 export type QualityMetrics = {
   sessions: number
+  outcomeSessions: number
   delivered: number
   oneShot: number
   corrected: number

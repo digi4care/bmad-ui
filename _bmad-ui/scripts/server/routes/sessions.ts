@@ -21,7 +21,12 @@ import {
 } from "../runtime/index.ts"
 import { withProjectTransition } from "../project-registry.ts"
 import { parseJsonBody } from "./utils.ts"
-import { acpSessionManager } from "../acp-session-manager.ts"
+import {
+  acpSessionManager,
+  AcpSessionBusyError,
+  AcpSessionInactiveError,
+  AcpSessionNotFoundError,
+} from "../acp-session-manager.ts"
 import { runningAcpWorkflowSessions, startAcpWorkflowSession } from "../acp-workflow-bridge.ts"
 import type { HarnessRegistryPort } from "./harnesses.ts"
 
@@ -136,6 +141,83 @@ export async function handleSessionRoutes(
 
         const processForSession = runningSessionProcesses.get(sessionId)
         if (!processForSession?.stdin || processForSession.stdin.destroyed) {
+          const acpManagerSessionId = session.acpSessionId?.trim() || null
+          if (acpManagerSessionId) {
+            const terminalStatuses = new Set([
+              "completed",
+              "complete",
+              "done",
+              "failed",
+              "error",
+              "cancelled",
+              "canceled",
+              "aborted",
+              "closed",
+              "stopped",
+            ])
+            const normalizedStatus = (session.status || "").trim().toLowerCase()
+            const manager = acpSessionManager.get(acpManagerSessionId)
+            const managerStatus = manager?.status
+            const managerUnavailable =
+              !manager ||
+              (managerStatus !== undefined &&
+                managerStatus !== "active" &&
+                managerStatus !== "starting")
+
+            if (terminalStatuses.has(normalizedStatus) || managerUnavailable) {
+              res.writeHead(409, { "Content-Type": "application/json" })
+              res.end(
+                JSON.stringify({
+                  error: `Session is unavailable for input: ${session.status || "unknown"}`,
+                  sessionId,
+                })
+              )
+              return true
+            }
+
+            try {
+              acpSessionManager.enqueuePrompt(acpManagerSessionId, message)
+            } catch (error) {
+              const errorMessage =
+                error instanceof Error && error.message.trim().length > 0
+                  ? error.message
+                  : "Failed to send follow-up."
+              let statusCode = 500
+              if (error instanceof AcpSessionNotFoundError) {
+                statusCode = 404
+              } else if (
+                error instanceof AcpSessionBusyError ||
+                error instanceof AcpSessionInactiveError
+              ) {
+                statusCode = 409
+              }
+              res.writeHead(statusCode, { "Content-Type": "application/json" })
+              res.end(JSON.stringify({ error: errorMessage, sessionId }))
+              return true
+            }
+
+            const userMessage = {
+              id: `msg-${Date.now()}`,
+              text: message,
+              sentAt: new Date().toISOString(),
+            }
+
+            if (session.logPath) {
+              try {
+                await writeFile(session.logPath, `\n[user] ${message}\n`, {
+                  encoding: "utf8",
+                  flag: "a",
+                })
+              } catch {
+                // Best-effort log append; ACP prompt was already accepted.
+              }
+            }
+
+            res.writeHead(202, { "Content-Type": "application/json" })
+            res.end(JSON.stringify({ status: "sent", message: userMessage }))
+            return true
+          }
+
           const followUpId = randomUUID()
           const followUpPromptPath = path.join(
             runtimeLogsDir,
@@ -216,7 +298,6 @@ export async function handleSessionRoutes(
 
         if (session.acpSessionId) {
           try {
-            const { acpSessionManager } = await import("../acp-session-manager.ts")
             acpSessionManager.enqueuePrompt(session.acpSessionId, message)
           } catch {
             session.status = "failed"
@@ -354,11 +435,21 @@ export async function handleSessionRoutes(
           processForSession.kill()
         }
         if (session.acpSessionId) {
+          const acpManagerSessionId = session.acpSessionId
           try {
-            const { acpSessionManager } = await import("../acp-session-manager.ts")
-            acpSessionManager.cancel(session.acpSessionId)
-          } catch {
-            // ignore
+            await acpSessionManager.cancel(acpManagerSessionId)
+          } catch (error) {
+            const message =
+              error instanceof Error && error.message.trim().length > 0
+                ? error.message
+                : "Failed to cancel ACP session."
+            const statusCode =
+              error instanceof AcpSessionNotFoundError || error instanceof AcpSessionInactiveError
+                ? 409
+                : 502
+            res.writeHead(statusCode, { "Content-Type": "application/json" })
+            res.end(JSON.stringify({ error: message, sessionId }))
+            return
           }
         }
 
