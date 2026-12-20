@@ -5125,9 +5125,12 @@ describe("ACP session API", () => {
 
       expect(() => manager.enqueuePrompt(sessionId, "Follow-up prompt B")).not.toThrow();
 
-      await manager.shutdown();
-
       const runtime = (manager as any).sessions.get(sessionId);
+      const exitPromise = new Promise<void>((resolve) => runtime.child.once("exit", () => resolve()));
+      process.kill(runtime.child.pid, "SIGKILL");
+      await exitPromise;
+
+      if (runtime?.persistenceQueue) await (runtime.persistenceQueue as Promise<void>).catch(() => undefined);
       if (runtime?.promptSettled) {
         await (runtime.promptSettled as Promise<void>).catch(() => undefined);
       }
@@ -5138,11 +5141,16 @@ describe("ACP session API", () => {
       const cancelledEvents = (runtime.events as Array<{ type: string }>).filter(
         (event) => event.type === "prompt_cancelled",
       );
-      expect(cancelledEvents.length).toBeGreaterThanOrEqual(2);
+      expect(cancelledEvents.length).toBe(1);
+
+      const errorEvents = (runtime.events as Array<{ type: string }>).filter(
+        (event) => event.type === "session_error",
+      );
+      expect(errorEvents.length).toBeGreaterThanOrEqual(1);
 
       const projectDataDirectory = resolveProjectDataDirectory(fixture.projectRoot);
       const persistedContents = (await readFilesRecursively(projectDataDirectory)).join("\n");
-      expect((persistedContents.match(/"prompt_cancelled"/g) ?? []).length).toBeGreaterThanOrEqual(2);
+      expect((persistedContents.match(/"prompt_cancelled"/g) ?? []).length).toBe(1);
 
       expect(runtime.queuedPrompts).toEqual([]);
       const capture = await readCapture(fixture.capturePath);
@@ -5245,6 +5253,98 @@ describe("ACP session API", () => {
     }
   }, 15_000);
 
+
+
+
+  it("does not leak a queued prompt_cancelled secret carry at child exit before tail drains", async () => {
+    const secret = "split-secret-value-ABC123";
+    const midpoint = Math.ceil(secret.length / 2);
+    const firstHalf = secret.slice(0, midpoint);
+    const secondHalf = secret.slice(midpoint);
+    const manager = new AcpSessionManager();
+    sessionManagers.add(manager);
+    const fixture = await createFixture("shutdown-tail", manager, undefined, {
+      BMAD_UI_TEST_SECRET: secret,
+    });
+    const sessionId = await startSession(fixture.origin, fixture.harness.id);
+    const sessionUrl = `${fixture.origin}/api/acp/sessions/${encodeURIComponent(sessionId)}`;
+    const eventsResponse = await fetch(`${sessionUrl}/events`);
+    const reader = eventsResponse.body?.getReader();
+    try {
+      if (!reader) throw new Error("ACP event stream did not have a response body");
+      const nextEvent = createEventReader(reader);
+      const liveEvents: Array<{ type: string; [key: string]: unknown }> = [];
+      await nextEventWithin(nextEvent).then((e) => liveEvents.push(e));
+      const promptResponse = await fetch(`${sessionUrl}/prompt`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message: "Prompt A" }),
+      });
+      expect(promptResponse.status).toBe(202);
+      await nextEventWithin(nextEvent).then((e) => liveEvents.push(e));
+      await waitForCapture(fixture.capturePath, (capture) => capture.promptReady === true);
+
+      expect(() => manager.enqueuePrompt(sessionId, "Follow-up prompt B")).not.toThrow();
+
+      const runtime = (manager as any).sessions.get(sessionId);
+      const exitPromise = new Promise<void>((resolve) => runtime.child.once("exit", () => resolve()));
+      process.kill(runtime.child.pid, "SIGKILL");
+      await exitPromise;
+
+      if (runtime?.persistenceQueue) await (runtime.persistenceQueue as Promise<void>).catch(() => undefined);
+      if (runtime?.promptSettled) await (runtime.promptSettled as Promise<void>).catch(() => undefined);
+
+      await waitForCapture(fixture.capturePath, (capture) => capture.tailSent === true).catch(() => undefined);
+
+      let completedCount = liveEvents.filter((e) => e.type === "prompt_cancelled").length;
+      const terminalDeadline = Date.now() + 5_000;
+      while (completedCount < 2 && Date.now() < terminalDeadline) {
+        try {
+          const event = await nextEventWithin(nextEvent);
+          liveEvents.push(event);
+          if (event.type === "prompt_cancelled") completedCount += 1;
+        } catch {
+          break;
+        }
+      }
+
+      const collectText = (events: Array<{ type: string; [key: string]: unknown }>) =>
+        events
+          .filter((event) => event.type === "agent_message_chunk")
+          .flatMap((event) => {
+            const content = event.content as { text?: unknown } | undefined;
+            return typeof content?.text === "string" ? [content.text] : [];
+          })
+          .join("\n");
+
+      const liveText = collectText(liveEvents);
+      for (const value of [secret, firstHalf, secondHalf]) {
+        expect(liveText).not.toContain(value);
+      }
+      expect(liveText).toContain("[REDACTED]");
+
+      const replayResponse = await fetch(`${sessionUrl}/events`);
+      const replayReader = replayResponse.body?.getReader();
+      if (!replayReader) throw new Error("ACP replay stream did not have a response body");
+      const nextReplay = createEventReader(replayReader);
+      const replayedEvents: Array<{ type: string; [key: string]: unknown }> = [];
+      try {
+        while (true) replayedEvents.push(await nextEventWithin(nextReplay));
+      } catch (error) {
+        if (!(error instanceof Error && error.message === "ACP event stream ended before the expected event arrived")) throw error;
+      } finally {
+        await replayReader.cancel().catch(() => undefined);
+      }
+      const replayedText = collectText(replayedEvents);
+      for (const value of [secret, firstHalf, secondHalf]) {
+        expect(replayedText).not.toContain(value);
+      }
+      expect(replayedText).toContain("[REDACTED]");
+    } finally {
+      await reader?.cancel().catch(() => undefined);
+      await manager.shutdown().catch(() => undefined);
+    }
+  }, 20_000);
 
 
 });

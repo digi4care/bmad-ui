@@ -2180,8 +2180,8 @@ export class AcpSessionManager {
       // Persisted marker only when a canceled in-flight prompt is closed at child exit: do not restore after restart.
       session.state.restoreOnRestart = false
     }
-    session.promptInFlight = false
     this.cancelQueuedPrompts(session)
+    session.promptInFlight = false
     if (code === 0) {
       session.state.status = "closed"
       session.state.endedAt = new Date().toISOString()
