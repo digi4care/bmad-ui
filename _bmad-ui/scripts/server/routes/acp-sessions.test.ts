@@ -4,7 +4,7 @@ import { type AddressInfo, createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
-import { AcpSessionManager, acpSessionManager } from "../acp-session-manager.ts";
+import { AcpSessionManager, AcpSessionBusyError, acpSessionManager } from "../acp-session-manager.ts";
 import { checkHarnessConnection } from "../harness-connection.ts";
 import { getActiveProjectRoot, setActiveProjectRoot } from "../project-context.ts";
 import { ProjectRegistry } from "../project-registry.ts";
@@ -79,7 +79,9 @@ async function createFixture(
     | "embedded-redacted-marker"
     | "stderr-redacted-marker"
     | "shutdown-last-error"
-    | "shutdown-tail",
+    | "shutdown-tail"
+    | "held-prompt"
+    | "queued-prompt-carry",
   initialSessionManager: AcpSessionManager = new AcpSessionManager(),
   initialLocalWorkspaceRoot?: string,
   initialEnv?: Record<string, string>,
@@ -4827,4 +4829,726 @@ describe("ACP session API", () => {
       else process.env.XDG_DATA_HOME = previousXdgDataHome;
     }
   }, 15_000);
+
+  it("persists and updates an ACP session data file", async () => {
+    const previousXdgDataHome = process.env.XDG_DATA_HOME;
+    const userDataHome = await mkdtemp(path.join(tmpdir(), "bmad-ui-acp-persist-"));
+    temporaryRoots.push(userDataHome);
+    process.env.XDG_DATA_HOME = userDataHome;
+    const manager = new AcpSessionManager();
+    sessionManagers.add(manager);
+    try {
+      const fixture = await createFixture("stream", manager);
+      setActiveProjectRoot(fixture.projectRoot);
+      const state = await manager.start(fixture.harness, fixture.projectRoot);
+      const projectDataDirectory = resolveProjectDataDirectory(fixture.projectRoot);
+      const sessionPath = path.join(projectDataDirectory, "agents", "acp-sessions", state.id, "session.json");
+      const persisted = JSON.parse(await readFile(sessionPath, "utf8")) as { id: string; status: string };
+      expect(persisted.id).toBe(state.id);
+      expect(["starting", "active"]).toContain(persisted.status);
+      await manager.shutdown();
+      const afterShutdown = JSON.parse(await readFile(sessionPath, "utf8")) as { status: string };
+      expect(["closed", "failed", "stopping"]).toContain(afterShutdown.status);
+    } finally {
+      await manager.shutdown().catch(() => undefined);
+      if (previousXdgDataHome === undefined) delete process.env.XDG_DATA_HOME;
+      else process.env.XDG_DATA_HOME = previousXdgDataHome;
+    }
+  }, 15_000);
+
+  it("does not let a stale cancel flag leak into the next prompt", async () => {
+    const manager = new AcpSessionManager();
+    sessionManagers.add(manager);
+    const fixture = await createFixture("cancel-race", manager);
+    const sessionId = await startSession(fixture.origin, fixture.harness.id);
+    const eventsResponse = await fetch(
+      `${fixture.origin}/api/acp/sessions/${encodeURIComponent(sessionId)}/events`,
+    );
+    const reader = eventsResponse.body?.getReader();
+    try {
+      if (!reader) throw new Error("ACP event stream did not have a response body");
+      const nextEvent = createEventReader(reader);
+      await nextEventWithin(nextEvent);
+      const promptResponse = await fetch(
+        `${fixture.origin}/api/acp/sessions/${encodeURIComponent(sessionId)}/prompt`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ message: "Hold until cancelled" }),
+        },
+      );
+      expect(promptResponse.status).toBe(202);
+      await nextEventWithin(nextEvent); // prompt_sent
+      await waitForCapture(fixture.capturePath, (capture) => capture.promptReady === true);
+
+      const runtime = (manager as any).sessions.get(sessionId);
+      const connection = runtime.connection;
+      const originalNotify = connection.agent.notify.bind(connection.agent);
+      let releaseNotify!: () => void;
+      const notifyGate = new Promise<void>((resolve) => {
+        releaseNotify = resolve;
+      });
+      connection.agent.notify = (method: string, params: unknown) => {
+        const result = originalNotify(method, params);
+        if (String(method).includes("session/cancel")) {
+          return (result as Promise<unknown>).then(() => notifyGate);
+        }
+        return result;
+      };
+
+      const promptASettled = runtime.promptSettled as Promise<void>;
+
+      const cancelPromise = manager.cancel(sessionId);
+
+      await promptASettled;
+
+      const originalRequest = connection.agent.request.bind(connection.agent);
+      let releasePrompt!: () => void;
+      const promptGate = new Promise<void>((resolve) => {
+        releasePrompt = resolve;
+      });
+      connection.agent.request = (method: string, params: unknown) => {
+        const result = originalRequest(method, params);
+        if (String(method).includes("session/prompt")) {
+          return (result as Promise<unknown>).then((value) =>
+            promptGate.then(() => value),
+          );
+        }
+        return result;
+      };
+
+      expect(() => manager.enqueuePrompt(sessionId, "Follow-up prompt")).toThrow(
+        AcpSessionBusyError,
+      );
+
+      releaseNotify();
+      await cancelPromise;
+
+      manager.enqueuePrompt(sessionId, "Follow-up prompt");
+
+      releasePrompt();
+      await (runtime.promptSettled as Promise<void>);
+
+      const events = runtime.events as Array<{ type: string }>;
+      expect(events.some((event) => event.type === "prompt_cancelled")).toBe(false);
+      expect(events.filter((event) => event.type === "prompt_completed").length).toBeGreaterThanOrEqual(2);
+    } finally {
+      await reader.cancel().catch(() => undefined);
+      await manager.shutdown().catch(() => undefined);
+    }
+  }, 15_000);
+
+  it("queues a follow-up prompt while the first prompt is active", async () => {
+    const manager = new AcpSessionManager();
+    sessionManagers.add(manager);
+    const fixture = await createFixture("held-prompt", manager);
+    const sessionId = await startSession(fixture.origin, fixture.harness.id);
+    const sessionUrl = `${fixture.origin}/api/acp/sessions/${encodeURIComponent(sessionId)}`;
+    const eventsResponse = await fetch(`${sessionUrl}/events`);
+    const reader = eventsResponse.body?.getReader();
+    try {
+      if (!reader) throw new Error("ACP event stream did not have a response body");
+      const nextEvent = createEventReader(reader);
+      await nextEventWithin(nextEvent);
+      const promptResponse = await fetch(`${sessionUrl}/prompt`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message: "Prompt A" }),
+      });
+      expect(promptResponse.status).toBe(202);
+      await nextEventWithin(nextEvent);
+      await waitForCapture(fixture.capturePath, (capture) => capture.promptReady === true);
+
+      expect(() => manager.enqueuePrompt(sessionId, "Follow-up prompt")).not.toThrow();
+
+      await writeFile(`${fixture.capturePath}.release`, "release", "utf8");
+      await waitForCapture(fixture.capturePath, (capture) => capture.prompt?.includes("Follow-up prompt") === true);
+
+      const runtime = (manager as any).sessions.get(sessionId);
+      await (runtime.promptSettled as Promise<void>);
+    } finally {
+      await reader?.cancel().catch(() => undefined);
+      await manager.shutdown().catch(() => undefined);
+    }
+  }, 15_000);
+
+  it("does not flush a queued prompt_sent secret carry while the active stream is running", async () => {
+    const secret = "split-secret-value-ABC123";
+    const midpoint = Math.ceil(secret.length / 2);
+    const firstHalf = secret.slice(0, midpoint);
+    const secondHalf = secret.slice(midpoint);
+    const manager = new AcpSessionManager();
+    sessionManagers.add(manager);
+    const fixture = await createFixture("queued-prompt-carry", manager, undefined, {
+      BMAD_UI_TEST_SECRET: secret,
+    });
+    const sessionId = await startSession(fixture.origin, fixture.harness.id);
+    const sessionUrl = `${fixture.origin}/api/acp/sessions/${encodeURIComponent(sessionId)}`;
+    const eventsResponse = await fetch(`${sessionUrl}/events`);
+    const reader = eventsResponse.body?.getReader();
+    try {
+      if (!reader) throw new Error("ACP event stream did not have a response body");
+      const nextEvent = createEventReader(reader);
+      const liveEvents: Array<{ type: string; [key: string]: unknown }> = [];
+      await nextEventWithin(nextEvent).then((e) => liveEvents.push(e));
+      const promptResponse = await fetch(`${sessionUrl}/prompt`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message: "Prompt A" }),
+      });
+      expect(promptResponse.status).toBe(202);
+      await nextEventWithin(nextEvent).then((e) => liveEvents.push(e));
+      await waitForCapture(fixture.capturePath, (capture) => capture.promptReady === true);
+
+      expect(() => manager.enqueuePrompt(sessionId, "Follow-up prompt B")).not.toThrow();
+
+      await writeFile(`${fixture.capturePath}.release`, "release", "utf8");
+      await waitForCapture(fixture.capturePath, (capture) => capture.promptReleased === true);
+
+      const runtime = (manager as any).sessions.get(sessionId);
+      await (runtime.promptSettled as Promise<void>);
+
+      let completedCount = liveEvents.filter((e) => e.type === "prompt_completed").length;
+      while (completedCount < 2) {
+        try {
+          const event = await nextEventWithin(nextEvent);
+          liveEvents.push(event);
+          if (event.type === "prompt_completed") completedCount += 1;
+        } catch {
+          break;
+        }
+      }
+
+      const collectText = (events: Array<{ type: string; [key: string]: unknown }>) =>
+        events
+          .filter((event) => event.type === "agent_message_chunk")
+          .flatMap((event) => {
+            const content = event.content as { text?: unknown } | undefined;
+            return typeof content?.text === "string" ? [content.text] : [];
+          })
+          .join("\n");
+
+      const liveText = collectText(liveEvents);
+      for (const value of [secret, firstHalf, secondHalf]) {
+        expect(liveText).not.toContain(value);
+      }
+      expect(liveText).toContain("[REDACTED]");
+
+      await manager.shutdown();
+
+      const replayResponse = await fetch(`${sessionUrl}/events`);
+      const replayReader = replayResponse.body?.getReader();
+      if (!replayReader) throw new Error("ACP replay stream did not have a response body");
+      const nextReplay = createEventReader(replayReader);
+      const replayedEvents: Array<{ type: string; [key: string]: unknown }> = [];
+      try {
+        while (true) replayedEvents.push(await nextEventWithin(nextReplay));
+      } catch (error) {
+        if (!(
+          error instanceof Error &&
+          error.message === "ACP event stream ended before the expected event arrived"
+        )) {
+          throw error;
+        }
+      } finally {
+        await replayReader.cancel().catch(() => undefined);
+      }
+      const replayedText = collectText(replayedEvents);
+      for (const value of [secret, firstHalf, secondHalf]) {
+        expect(replayedText).not.toContain(value);
+      }
+      expect(replayedText).toContain("[REDACTED]");
+    } finally {
+      await reader?.cancel().catch(() => undefined);
+      await manager.shutdown().catch(() => undefined);
+    }
+  }, 15_000);
+
+  it("drops queued follow-up prompts when cancelling the active prompt", async () => {
+    const manager = new AcpSessionManager();
+    sessionManagers.add(manager);
+    const fixture = await createFixture("cancel", manager);
+    const sessionId = await startSession(fixture.origin, fixture.harness.id);
+    const sessionUrl = `${fixture.origin}/api/acp/sessions/${encodeURIComponent(sessionId)}`;
+    const eventsResponse = await fetch(`${sessionUrl}/events`);
+    const reader = eventsResponse.body?.getReader();
+    try {
+      if (!reader) throw new Error("ACP event stream did not have a response body");
+      const nextEvent = createEventReader(reader);
+      await nextEventWithin(nextEvent);
+      const promptResponse = await fetch(`${sessionUrl}/prompt`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message: "Prompt A" }),
+      });
+      expect(promptResponse.status).toBe(202);
+      await nextEventWithin(nextEvent);
+      await waitForCapture(fixture.capturePath, (capture) => capture.promptReady === true);
+
+      expect(() => manager.enqueuePrompt(sessionId, "Follow-up prompt B")).not.toThrow();
+
+      await manager.cancel(sessionId);
+
+      const runtime = (manager as any).sessions.get(sessionId);
+      await (runtime.promptSettled as Promise<void>);
+
+      expect(runtime.promptInFlight).toBe(false);
+      expect(runtime.queuedPrompts).toEqual([]);
+      const capture = await readCapture(fixture.capturePath);
+      expect(capture.prompt).not.toContain("Follow-up prompt B");
+    } finally {
+      await reader?.cancel().catch(() => undefined);
+      await manager.shutdown().catch(() => undefined);
+    }
+  }, 15_000);
+
+  it("terminalizes queued follow-up prompts when cancel notify rejects after session failure", async () => {
+    const manager = new AcpSessionManager();
+    sessionManagers.add(manager);
+    const fixture = await createFixture("cancel", manager);
+    const sessionId = await startSession(fixture.origin, fixture.harness.id);
+    const sessionUrl = `${fixture.origin}/api/acp/sessions/${encodeURIComponent(sessionId)}`;
+    const eventsResponse = await fetch(`${sessionUrl}/events`);
+    const reader = eventsResponse.body?.getReader();
+    try {
+      if (!reader) throw new Error("ACP event stream did not have a response body");
+      const nextEvent = createEventReader(reader);
+      await nextEventWithin(nextEvent);
+      const promptResponse = await fetch(`${sessionUrl}/prompt`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message: "Prompt A" }),
+      });
+      expect(promptResponse.status).toBe(202);
+      await nextEventWithin(nextEvent);
+      await waitForCapture(fixture.capturePath, (capture) => capture.promptReady === true);
+
+      expect(() => manager.enqueuePrompt(sessionId, "Follow-up prompt B")).not.toThrow();
+      expect(() => manager.enqueuePrompt(sessionId, "Follow-up prompt C")).not.toThrow();
+
+      const runtime = (manager as any).sessions.get(sessionId);
+      runtime.connection.agent.notify = async () => {
+        runtime.state.status = "failed";
+        runtime.connectionClosed = true;
+        throw new Error("simulated write failure");
+      };
+
+      await expect(manager.cancel(sessionId)).rejects.toThrow("simulated write failure");
+
+      if (runtime?.persistenceQueue) {
+        await (runtime.persistenceQueue as Promise<void>).catch(() => undefined);
+      }
+
+      const events = runtime.events as Array<{ type: string }>;
+      const cancelledEvents = events.filter((event) => event.type === "prompt_cancelled");
+      expect(cancelledEvents.length).toBeGreaterThanOrEqual(2);
+
+      const isAcpPromptInFlight = (evs: Array<{ type: string }>) => {
+        let inFlight = false;
+        for (const event of evs) {
+          if (event.type === "prompt_sent") inFlight = true;
+          else if (
+            inFlight &&
+            ["prompt_completed", "prompt_cancelled", "session_error", "session_closed"].includes(event.type)
+          ) {
+            inFlight = false;
+          }
+        }
+        return inFlight;
+      };
+      expect(isAcpPromptInFlight(events)).toBe(false);
+      expect(runtime.queuedPrompts).toEqual([]);
+    } finally {
+      await reader?.cancel().catch(() => undefined);
+      await manager.shutdown().catch(() => undefined);
+    }
+  }, 15_000);
+
+  it("drops queued follow-up prompts on manager shutdown", async () => {
+    const manager = new AcpSessionManager();
+    sessionManagers.add(manager);
+    const fixture = await createFixture("cancel", manager);
+    const sessionId = await startSession(fixture.origin, fixture.harness.id);
+    const sessionUrl = `${fixture.origin}/api/acp/sessions/${encodeURIComponent(sessionId)}`;
+    const eventsResponse = await fetch(`${sessionUrl}/events`);
+    const reader = eventsResponse.body?.getReader();
+    try {
+      if (!reader) throw new Error("ACP event stream did not have a response body");
+      const nextEvent = createEventReader(reader);
+      await nextEventWithin(nextEvent);
+      const promptResponse = await fetch(`${sessionUrl}/prompt`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message: "Prompt A" }),
+      });
+      expect(promptResponse.status).toBe(202);
+      await nextEventWithin(nextEvent);
+      await waitForCapture(fixture.capturePath, (capture) => capture.promptReady === true);
+
+      expect(() => manager.enqueuePrompt(sessionId, "Follow-up prompt B")).not.toThrow();
+
+      const runtime = (manager as any).sessions.get(sessionId);
+      const exitPromise = new Promise<void>((resolve) => runtime.child.once("exit", () => resolve()));
+      process.kill(runtime.child.pid, "SIGKILL");
+      await exitPromise;
+
+      if (runtime?.persistenceQueue) await (runtime.persistenceQueue as Promise<void>).catch(() => undefined);
+      if (runtime?.promptSettled) {
+        await (runtime.promptSettled as Promise<void>).catch(() => undefined);
+      }
+      if (runtime?.persistenceQueue) {
+        await (runtime.persistenceQueue as Promise<void>).catch(() => undefined);
+      }
+
+      const cancelledEvents = (runtime.events as Array<{ type: string }>).filter(
+        (event) => event.type === "prompt_cancelled",
+      );
+      expect(cancelledEvents.length).toBe(1);
+
+      const errorEvents = (runtime.events as Array<{ type: string }>).filter(
+        (event) => event.type === "session_error",
+      );
+      expect(errorEvents.length).toBeGreaterThanOrEqual(1);
+
+      const projectDataDirectory = resolveProjectDataDirectory(fixture.projectRoot);
+      const persistedContents = (await readFilesRecursively(projectDataDirectory)).join("\n");
+      expect((persistedContents.match(/"prompt_cancelled"/g) ?? []).length).toBe(1);
+
+      expect(runtime.queuedPrompts).toEqual([]);
+      const capture = await readCapture(fixture.capturePath);
+      expect(capture.prompt).not.toContain("Follow-up prompt B");
+    } finally {
+      await reader?.cancel().catch(() => undefined);
+      await manager.shutdown().catch(() => undefined);
+    }
+  }, 15_000);
+
+  it("does not flush a queued prompt_cancelled secret carry while the active stream is running", async () => {
+    const secret = "split-secret-value-ABC123";
+    const midpoint = Math.ceil(secret.length / 2);
+    const firstHalf = secret.slice(0, midpoint);
+    const secondHalf = secret.slice(midpoint);
+    const manager = new AcpSessionManager();
+    sessionManagers.add(manager);
+    const fixture = await createFixture("shutdown-tail", manager, undefined, {
+      BMAD_UI_TEST_SECRET: secret,
+    });
+    const sessionId = await startSession(fixture.origin, fixture.harness.id);
+    const sessionUrl = `${fixture.origin}/api/acp/sessions/${encodeURIComponent(sessionId)}`;
+    const eventsResponse = await fetch(`${sessionUrl}/events`);
+    const reader = eventsResponse.body?.getReader();
+    try {
+      if (!reader) throw new Error("ACP event stream did not have a response body");
+      const nextEvent = createEventReader(reader);
+      const liveEvents: Array<{ type: string; [key: string]: unknown }> = [];
+      await nextEventWithin(nextEvent).then((e) => liveEvents.push(e));
+      const promptResponse = await fetch(`${sessionUrl}/prompt`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message: "Prompt A" }),
+      });
+      expect(promptResponse.status).toBe(202);
+      await nextEventWithin(nextEvent).then((e) => liveEvents.push(e));
+      await waitForCapture(fixture.capturePath, (capture) => capture.promptReady === true);
+
+      expect(() => manager.enqueuePrompt(sessionId, "Follow-up prompt B")).not.toThrow();
+
+      await manager.cancel(sessionId);
+
+      const runtime = (manager as any).sessions.get(sessionId);
+      await (runtime.promptSettled as Promise<void>).catch(() => undefined);
+      await waitForCapture(fixture.capturePath, (capture) => capture.tailSent === true);
+
+      let completedCount = liveEvents.filter((e) => e.type === "prompt_cancelled").length;
+      while (completedCount < 2) {
+        try {
+          const event = await nextEventWithin(nextEvent);
+          liveEvents.push(event);
+          if (event.type === "prompt_cancelled") completedCount += 1;
+        } catch {
+          break;
+        }
+      }
+
+      const collectText = (events: Array<{ type: string; [key: string]: unknown }>) =>
+        events
+          .filter((event) => event.type === "agent_message_chunk")
+          .flatMap((event) => {
+            const content = event.content as { text?: unknown } | undefined;
+            return typeof content?.text === "string" ? [content.text] : [];
+          })
+          .join("\n");
+
+      const liveText = collectText(liveEvents);
+      for (const value of [secret, firstHalf, secondHalf]) {
+        expect(liveText).not.toContain(value);
+      }
+      expect(liveText).toContain("[REDACTED]");
+
+      await manager.shutdown();
+
+      const replayResponse = await fetch(`${sessionUrl}/events`);
+      const replayReader = replayResponse.body?.getReader();
+      if (!replayReader) throw new Error("ACP replay stream did not have a response body");
+      const nextReplay = createEventReader(replayReader);
+      const replayedEvents: Array<{ type: string; [key: string]: unknown }> = [];
+      try {
+        while (true) replayedEvents.push(await nextEventWithin(nextReplay));
+      } catch (error) {
+        if (!(
+          error instanceof Error &&
+          error.message === "ACP event stream ended before the expected event arrived"
+        )) {
+          throw error;
+        }
+      } finally {
+        await replayReader.cancel().catch(() => undefined);
+      }
+      const replayedText = collectText(replayedEvents);
+      for (const value of [secret, firstHalf, secondHalf]) {
+        expect(replayedText).not.toContain(value);
+      }
+      expect(replayedText).toContain("[REDACTED]");
+    } finally {
+      await reader?.cancel().catch(() => undefined);
+      await manager.shutdown().catch(() => undefined);
+    }
+  }, 15_000);
+
+
+
+
+  it("does not leak a queued prompt_cancelled secret carry at child exit before tail drains", async () => {
+    const secret = "split-secret-value-ABC123";
+    const midpoint = Math.ceil(secret.length / 2);
+    const firstHalf = secret.slice(0, midpoint);
+    const secondHalf = secret.slice(midpoint);
+    const manager = new AcpSessionManager();
+    sessionManagers.add(manager);
+    const fixture = await createFixture("shutdown-tail", manager, undefined, {
+      BMAD_UI_TEST_SECRET: secret,
+    });
+    const sessionId = await startSession(fixture.origin, fixture.harness.id);
+    const sessionUrl = `${fixture.origin}/api/acp/sessions/${encodeURIComponent(sessionId)}`;
+    const eventsResponse = await fetch(`${sessionUrl}/events`);
+    const reader = eventsResponse.body?.getReader();
+    try {
+      if (!reader) throw new Error("ACP event stream did not have a response body");
+      const nextEvent = createEventReader(reader);
+      const liveEvents: Array<{ type: string; [key: string]: unknown }> = [];
+      await nextEventWithin(nextEvent).then((e) => liveEvents.push(e));
+      const promptResponse = await fetch(`${sessionUrl}/prompt`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message: "Prompt A" }),
+      });
+      expect(promptResponse.status).toBe(202);
+      await nextEventWithin(nextEvent).then((e) => liveEvents.push(e));
+      await waitForCapture(fixture.capturePath, (capture) => capture.promptReady === true);
+
+      expect(() => manager.enqueuePrompt(sessionId, "Follow-up prompt B")).not.toThrow();
+
+      const runtime = (manager as any).sessions.get(sessionId);
+      const exitPromise = new Promise<void>((resolve) => runtime.child.once("exit", () => resolve()));
+      process.kill(runtime.child.pid, "SIGKILL");
+      await exitPromise;
+
+      if (runtime?.persistenceQueue) await (runtime.persistenceQueue as Promise<void>).catch(() => undefined);
+      if (runtime?.promptSettled) await (runtime.promptSettled as Promise<void>).catch(() => undefined);
+
+      await waitForCapture(fixture.capturePath, (capture) => capture.tailSent === true).catch(() => undefined);
+
+      let completedCount = liveEvents.filter((e) => e.type === "prompt_cancelled").length;
+      const terminalDeadline = Date.now() + 5_000;
+      while (completedCount < 2 && Date.now() < terminalDeadline) {
+        try {
+          const event = await nextEventWithin(nextEvent);
+          liveEvents.push(event);
+          if (event.type === "prompt_cancelled") completedCount += 1;
+        } catch {
+          break;
+        }
+      }
+
+      const collectText = (events: Array<{ type: string; [key: string]: unknown }>) =>
+        events
+          .filter((event) => event.type === "agent_message_chunk")
+          .flatMap((event) => {
+            const content = event.content as { text?: unknown } | undefined;
+            return typeof content?.text === "string" ? [content.text] : [];
+          })
+          .join("\n");
+
+      const liveText = collectText(liveEvents);
+      for (const value of [secret, firstHalf, secondHalf]) {
+        expect(liveText).not.toContain(value);
+      }
+      expect(liveText).toContain("[REDACTED]");
+
+      const replayResponse = await fetch(`${sessionUrl}/events`);
+      const replayReader = replayResponse.body?.getReader();
+      if (!replayReader) throw new Error("ACP replay stream did not have a response body");
+      const nextReplay = createEventReader(replayReader);
+      const replayedEvents: Array<{ type: string; [key: string]: unknown }> = [];
+      try {
+        while (true) replayedEvents.push(await nextEventWithin(nextReplay));
+      } catch (error) {
+        if (!(error instanceof Error && error.message === "ACP event stream ended before the expected event arrived")) throw error;
+      } finally {
+        await replayReader.cancel().catch(() => undefined);
+      }
+      const replayedText = collectText(replayedEvents);
+      for (const value of [secret, firstHalf, secondHalf]) {
+        expect(replayedText).not.toContain(value);
+      }
+      expect(replayedText).toContain("[REDACTED]");
+    } finally {
+      await reader?.cancel().catch(() => undefined);
+      await manager.shutdown().catch(() => undefined);
+    }
+  }, 20_000);
+
+
+  it("does not flush pending secret carry when a queued prompt is terminalized after cancel failure", async () => {
+    const secret = "split-secret-value-ABC123";
+    const midpoint = Math.ceil(secret.length / 2);
+    const firstHalf = secret.slice(0, midpoint);
+    const secondHalf = secret.slice(midpoint);
+    const manager = new AcpSessionManager();
+    sessionManagers.add(manager);
+    const fixture = await createFixture("cancel", manager, undefined, {
+      BMAD_UI_TEST_SECRET: secret,
+    });
+    const sessionId = await startSession(fixture.origin, fixture.harness.id);
+    const sessionUrl = `${fixture.origin}/api/acp/sessions/${encodeURIComponent(sessionId)}`;
+    const eventsResponse = await fetch(`${sessionUrl}/events`);
+    const reader = eventsResponse.body?.getReader();
+    try {
+      if (!reader) throw new Error("ACP event stream did not have a response body");
+      const nextEvent = createEventReader(reader);
+      await nextEventWithin(nextEvent);
+      const promptResponse = await fetch(`${sessionUrl}/prompt`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message: "Prompt A" }),
+      });
+      expect(promptResponse.status).toBe(202);
+      await nextEventWithin(nextEvent);
+      await waitForCapture(fixture.capturePath, (capture) => capture.promptReady === true);
+
+      expect(() => manager.enqueuePrompt(sessionId, "Follow-up prompt B")).not.toThrow();
+
+      const runtimeStore = (manager as unknown as { sessions: Map<string, any> });
+      const runtime = runtimeStore.sessions.get(sessionId);
+      runtime.pendingChunkSuffixByType = { agent_message_chunk: firstHalf };
+
+      runtime.connection.agent.notify = async () => {
+        runtime.state.status = "failed";
+        runtime.connectionClosed = true;
+        runtime.promptInFlight = false;
+        throw new Error("simulated write failure");
+      };
+
+      await expect(manager.cancel(sessionId)).rejects.toThrow("simulated write failure");
+
+      if (runtime?.persistenceQueue) {
+        await (runtime.persistenceQueue as Promise<void>).catch(() => undefined);
+      }
+
+      const managerAny = manager as unknown as { appendEvent: (s: any, f: any) => void };
+      managerAny.appendEvent(runtime, {
+        type: "agent_message_chunk",
+        content: { type: "text", text: secondHalf },
+      });
+
+      if (runtime?.persistenceQueue) {
+        await (runtime.persistenceQueue as Promise<void>).catch(() => undefined);
+      }
+
+      const events = runtime.events as Array<{ type: string; content?: { text?: string } }>;
+      const liveText = events
+        .map((event) => (typeof event.content?.text === "string" ? event.content.text : ""))
+        .join("\n");
+      const joined = `${liveText}\n${JSON.stringify(events)}`;
+      expect(joined).not.toContain(secret);
+      expect(joined).not.toContain(firstHalf);
+      expect(joined).not.toContain(secondHalf);
+      expect(joined).toContain("[REDACTED]");
+
+      const projectDataDirectory = resolveProjectDataDirectory(fixture.projectRoot);
+      const persistedContents = (await readFilesRecursively(projectDataDirectory)).join("\n");
+      expect(persistedContents).not.toContain(secret);
+      expect(persistedContents).not.toContain(firstHalf);
+      expect(persistedContents).not.toContain(secondHalf);
+      expect(persistedContents).toContain("[REDACTED]");
+    } finally {
+      await reader?.cancel().catch(() => undefined);
+      await manager.shutdown().catch(() => undefined);
+    }
+  }, 30_000);
+
+
+  it("terminalizes queued follow-up prompts when cancel notify rejects while shutdown enters stopping", async () => {
+    const manager = new AcpSessionManager();
+    sessionManagers.add(manager);
+    const fixture = await createFixture("cancel", manager);
+    const sessionId = await startSession(fixture.origin, fixture.harness.id);
+    const sessionUrl = `${fixture.origin}/api/acp/sessions/${encodeURIComponent(sessionId)}`;
+    const eventsResponse = await fetch(`${sessionUrl}/events`);
+    const reader = eventsResponse.body?.getReader();
+    try {
+      if (!reader) throw new Error("ACP event stream did not have a response body");
+      const nextEvent = createEventReader(reader);
+      await nextEventWithin(nextEvent);
+      const promptResponse = await fetch(`${sessionUrl}/prompt`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message: "Prompt A" }),
+      });
+      expect(promptResponse.status).toBe(202);
+      await nextEventWithin(nextEvent);
+      await waitForCapture(fixture.capturePath, (capture) => capture.promptReady === true);
+
+      expect(() => manager.enqueuePrompt(sessionId, "Follow-up prompt B")).not.toThrow();
+      expect(() => manager.enqueuePrompt(sessionId, "Follow-up prompt C")).not.toThrow();
+
+      const runtime = (manager as any).sessions.get(sessionId);
+      runtime.connection.agent.notify = async () => {
+        runtime.state.status = "stopping";
+        throw new Error("simulated write failure");
+      };
+
+      await expect(manager.cancel(sessionId)).rejects.toThrow("simulated write failure");
+
+      if (runtime?.persistenceQueue) {
+        await (runtime.persistenceQueue as Promise<void>).catch(() => undefined);
+      }
+
+      const events = runtime.events as Array<{ type: string }>;
+      const cancelledEvents = events.filter((event) => event.type === "prompt_cancelled");
+      expect(cancelledEvents.length).toBeGreaterThanOrEqual(2);
+
+      const isAcpPromptInFlight = (evs: Array<{ type: string }>) => {
+        let inFlight = false;
+        for (const event of evs) {
+          if (event.type === "prompt_sent") inFlight = true;
+          else if (
+            inFlight &&
+            ["prompt_completed", "prompt_cancelled", "session_error", "session_closed"].includes(event.type)
+          ) {
+            inFlight = false;
+          }
+        }
+        return inFlight;
+      };
+      expect(isAcpPromptInFlight(events)).toBe(false);
+      expect(runtime.queuedPrompts).toEqual([]);
+      expect(runtime.state.status).toBe("stopping");
+    } finally {
+      await reader?.cancel().catch(() => undefined);
+      await manager.shutdown().catch(() => undefined);
+    }
+  }, 15_000);
+
+
 });

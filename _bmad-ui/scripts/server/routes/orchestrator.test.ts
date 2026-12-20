@@ -5,7 +5,8 @@ import path from "node:path";
 import { Readable } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { setRunningOrchestratorAcpSessionId } from "../acp-workflow-bridge.ts";
-import { acpSessionManager } from "../acp-session-manager.ts";
+import * as orchestratorBridge from "../acp-workflow-bridge.ts";
+import { acpSessionManager, AcpSessionNotFoundError, AcpSessionInactiveError, AcpSessionBusyError } from "../acp-session-manager.ts";
 import { setActiveProjectRoot } from "../project-context.ts";
 import { ProjectRegistry, withProjectTransition } from "../project-registry.ts";
 import { getProjectPaths } from "../paths.ts";
@@ -523,7 +524,7 @@ async function queuePlanningStage(fixture: AcpFixture): Promise<string> {
 }
 
 describe("planned stage ACP lifecycle", () => {
-  it("starts a queued stage through ACP and retains prompt and follow-up in session detail", async () => {
+  it("starts a queued stage through ACP and accepts a follow-up while legacy/Copilot userMessages remains empty", async () => {
     const fixture = await createAcpFixture();
     const sessionId = await queuePlanningStage(fixture);
     const planned = await callApi(
@@ -577,7 +578,7 @@ describe("planned stage ACP lifecycle", () => {
     );
     expect(detail.json().session).toMatchObject({
       id: sessionId,
-      userMessages: expect.arrayContaining([expect.objectContaining({ text: followUpMessage })]),
+      userMessages: [],
     });
   }, 10_000);
 
@@ -639,4 +640,109 @@ describe("planned stage ACP lifecycle", () => {
     );
     expect(detail.json().session).toMatchObject({ model: "model-a" });
   }, 10_000);
+});
+describe("orchestrator stop cancellation", () => {
+  it("does not report success when ACP cancellation fails", async () => {
+    const sessionId = "running-orchestrator-session";
+    const fixture = await createAcpFixture();
+    orchestratorBridge.setRunningOrchestratorAcpSessionId(sessionId);
+    const cancel = vi.spyOn(acpSessionManager, "cancel").mockRejectedValue(new Error("cancel failed"));
+
+    try {
+      const result = await callApi("POST", "/api/orchestrator/stop", {}, fixture.registry);
+      expect(result.statusCode).toBeGreaterThanOrEqual(400);
+      expect(orchestratorBridge.runningOrchestratorAcpSessionId).toBe(sessionId);
+    } finally {
+      cancel.mockRestore();
+      orchestratorBridge.setRunningOrchestratorAcpSessionId(null);
+    }
+  });
+});
+
+describe("orchestrator stop cancellation stale handling", () => {
+  it("clears stale bridge id and stops legacy process on AcpSessionNotFoundError", async () => {
+    const sessionId = "stale-not-found-orchestrator-session";
+    const fixture = await createAcpFixture();
+    orchestratorBridge.setRunningOrchestratorAcpSessionId(sessionId);
+    const legacyProcess = { pid: process.pid, exitCode: null, signalCode: null, kill: vi.fn() };
+    setRunningProcess(legacyProcess as any);
+
+    const cancel = vi.spyOn(acpSessionManager, "cancel").mockRejectedValue(new AcpSessionNotFoundError());
+    try {
+      const result = await callApi("POST", "/api/orchestrator/stop", {}, fixture.registry);
+      expect(result.statusCode).toBe(200);
+      expect(result.json().status).toBe("stopped");
+      expect(orchestratorBridge.runningOrchestratorAcpSessionId).toBeNull();
+      expect(legacyProcess.kill).toHaveBeenCalled();
+      expect(runningProcess).toBeNull();
+    } finally {
+      cancel.mockRestore();
+      orchestratorBridge.setRunningOrchestratorAcpSessionId(null);
+      setRunningProcess(null);
+    }
+  });
+
+  it("clears stale bridge id and stops legacy process on AcpSessionInactiveError", async () => {
+    const sessionId = "stale-inactive-orchestrator-session";
+    const fixture = await createAcpFixture();
+    orchestratorBridge.setRunningOrchestratorAcpSessionId(sessionId);
+    const legacyProcess = { pid: process.pid, exitCode: null, signalCode: null, kill: vi.fn() };
+    setRunningProcess(legacyProcess as any);
+
+    const cancel = vi.spyOn(acpSessionManager, "cancel").mockRejectedValue(new AcpSessionInactiveError());
+    try {
+      const result = await callApi("POST", "/api/orchestrator/stop", {}, fixture.registry);
+      expect(result.statusCode).toBe(200);
+      expect(result.json().status).toBe("stopped");
+      expect(orchestratorBridge.runningOrchestratorAcpSessionId).toBeNull();
+      expect(legacyProcess.kill).toHaveBeenCalled();
+      expect(runningProcess).toBeNull();
+    } finally {
+      cancel.mockRestore();
+      orchestratorBridge.setRunningOrchestratorAcpSessionId(null);
+      setRunningProcess(null);
+    }
+  });
+
+  it("returns failure, retains bridge id, and still stops legacy process on AcpSessionBusyError", async () => {
+    const sessionId = "busy-orchestrator-session";
+    const fixture = await createAcpFixture();
+    orchestratorBridge.setRunningOrchestratorAcpSessionId(sessionId);
+    const legacyProcess = { pid: process.pid, exitCode: null, signalCode: null, kill: vi.fn() };
+    setRunningProcess(legacyProcess as any);
+
+    const cancel = vi.spyOn(acpSessionManager, "cancel").mockRejectedValue(new AcpSessionBusyError());
+    try {
+      const result = await callApi("POST", "/api/orchestrator/stop", {}, fixture.registry);
+      expect(result.statusCode).toBeGreaterThanOrEqual(400);
+      expect(orchestratorBridge.runningOrchestratorAcpSessionId).toBe(sessionId);
+      expect(legacyProcess.kill).toHaveBeenCalled();
+      expect(runningProcess).toBeNull();
+    } finally {
+      cancel.mockRestore();
+      orchestratorBridge.setRunningOrchestratorAcpSessionId(null);
+      setRunningProcess(null);
+    }
+  });
+
+  it("returns failure, retains bridge id, and still stops legacy process on a non-stale write error", async () => {
+    const sessionId = "write-error-orchestrator-session";
+    const fixture = await createAcpFixture();
+    orchestratorBridge.setRunningOrchestratorAcpSessionId(sessionId);
+    const legacyProcess = { pid: process.pid, exitCode: null, signalCode: null, kill: vi.fn() };
+    setRunningProcess(legacyProcess as any);
+
+    const cancel = vi.spyOn(acpSessionManager, "cancel").mockRejectedValue(new Error("write failed"));
+    try {
+      const result = await callApi("POST", "/api/orchestrator/stop", {}, fixture.registry);
+      expect(result.statusCode).toBeGreaterThanOrEqual(400);
+      expect(orchestratorBridge.runningOrchestratorAcpSessionId).toBe(sessionId);
+      expect(legacyProcess.kill).toHaveBeenCalled();
+      expect(runningProcess).toBeNull();
+    } finally {
+      cancel.mockRestore();
+      orchestratorBridge.setRunningOrchestratorAcpSessionId(null);
+      setRunningProcess(null);
+    }
+  });
 });

@@ -51,7 +51,7 @@ function parseCells(
 
 function getBestModel(cells: SkillModelQualityCell[], skill: string): SkillModelQualityCell | null {
   const qualified = cells
-    .filter((c) => c.skill === skill && c.sessions >= MIN_CONFIDENCE_SESSIONS)
+    .filter((c) => c.skill === skill && c.outcomeSessions >= MIN_CONFIDENCE_SESSIONS)
     .sort((a, b) => b.oneShotRate - a.oneShotRate)
   return qualified[0] ?? null
 }
@@ -125,24 +125,29 @@ function EffectivenessMatrix({ cells }: { cells: SkillModelQualityCell[] }) {
                 </td>
                 {models.map((model) => {
                   const cell = cellMap.get(`${skill}${CELL_SEPARATOR}${model}`)
-                  const hasData = !!cell
-                  const isLow = hasData && cell.sessions < MIN_CONFIDENCE_SESSIONS
+                  const knownOutcomes = cell?.outcomeSessions ?? 0
+                  const hasKnownOutcomes = knownOutcomes > 0
+                  const oneShotRate = cell?.oneShotRate ?? 0
+                  const isLow = hasKnownOutcomes && knownOutcomes < MIN_CONFIDENCE_SESSIONS
                   const tooltip = cell
-                    ? [
-                        `${skill} × ${model}`,
-                        `Sessions: ${cell.sessions}`,
-                        `One-shot: ${cell.oneShot} (${Math.round(
-                          cell.oneShotRate * RATE_PCT_MULTIPLIER
-                        )}%)`,
-                        cell.avgDurationMin != null
-                          ? `Avg duration: ${cell.avgDurationMin.toFixed(1)} min`
-                          : null,
-                        cell.avgHumanTurns != null
-                          ? `Avg human turns: ${cell.avgHumanTurns.toFixed(1)}`
-                          : null,
-                      ]
-                        .filter(Boolean)
-                        .join("\n")
+                    ? hasKnownOutcomes
+                      ? [
+                          `${skill} × ${model}`,
+                          `Sessions: ${cell.sessions}`,
+                          `Known outcomes: ${knownOutcomes}`,
+                          `One-shot: ${cell.oneShot} (${Math.round(
+                            cell.oneShotRate * RATE_PCT_MULTIPLIER
+                          )}%)`,
+                          cell.avgDurationMin != null
+                            ? `Avg duration: ${cell.avgDurationMin.toFixed(1)} min`
+                            : null,
+                          cell.avgHumanTurns != null
+                            ? `Avg human turns: ${cell.avgHumanTurns.toFixed(1)}`
+                            : null,
+                        ]
+                          .filter(Boolean)
+                          .join("\n")
+                      : `${skill} × ${model}: no known outcomes (${cell.sessions} sessions)`
                     : `${skill} × ${model}: no data`
                   return (
                     <td
@@ -155,12 +160,12 @@ function EffectivenessMatrix({ cells }: { cells: SkillModelQualityCell[] }) {
                         border: isLow
                           ? "1px dashed rgba(151, 177, 205, 0.4)"
                           : "1px solid rgba(151, 177, 205, 0.22)",
-                        background: cellBg(cell?.oneShotRate ?? 0, hasData),
-                        color: hasData ? "rgba(10, 19, 29, 0.9)" : "var(--muted)",
+                        background: cellBg(cell?.oneShotRate ?? 0, hasKnownOutcomes),
+                        color: hasKnownOutcomes ? "rgba(10, 19, 29, 0.9)" : "var(--muted)",
                         opacity: isLow ? 0.6 : 1,
                       }}
                     >
-                      {hasData ? `${Math.round(cell.oneShotRate * RATE_PCT_MULTIPLIER)}%` : "—"}
+                      {hasKnownOutcomes ? `${Math.round(oneShotRate * RATE_PCT_MULTIPLIER)}%` : "—"}
                     </td>
                   )
                 })}
@@ -319,7 +324,7 @@ function WorkflowConfigSection() {
             "story-markdown mt-4 rounded border border-[var(--panel-border)] " +
             "bg-[rgba(2,10,16,0.66)] p-4 text-[var(--text)]"
           }
-          // oxlint-disable-next-line react/no-danger -- trusted local analytics payload
+          // oxlint-disable-next-line react/no-danger
           dangerouslySetInnerHTML={{ __html: renderedYaml }}
         />
       )}
@@ -342,9 +347,8 @@ export function AnalyticsQualityPage() {
     )
   }
 
-  const hasQualityData = data.quality != null && data.quality.overall.sessions > 0
-
-  if (!hasQualityData) {
+  const quality = data.quality
+  if (quality == null || quality.overall.sessions === 0) {
     return (
       <main className="screen">
         <section className="panel reveal">
@@ -356,15 +360,17 @@ export function AnalyticsQualityPage() {
     )
   }
 
-  const quality = data.quality as AnalyticsQuality
   const overall = quality.overall
+  const outcomeSessions = overall.outcomeSessions ?? 0
+  const hasKnownOutcomes = outcomeSessions > 0
 
-  const deliveryRate =
-    overall.sessions > 0 ? Math.round((overall.delivered / overall.sessions) * 100) : 0
-  const abortRate =
-    overall.sessions > 0 ? Math.round((overall.aborted / overall.sessions) * 100) : 0
-  const oneShotRate =
-    overall.sessions > 0 ? Math.round((overall.oneShot / overall.sessions) * 100) : 0
+  const deliveryRate = hasKnownOutcomes
+    ? Math.round((overall.delivered / outcomeSessions) * 100)
+    : null
+  const abortRate = hasKnownOutcomes ? Math.round((overall.aborted / outcomeSessions) * 100) : null
+  const oneShotRate = hasKnownOutcomes
+    ? Math.round((overall.oneShot / outcomeSessions) * 100)
+    : null
 
   const matrixCells = quality.bySkillModel ? parseCells(quality.bySkillModel) : []
 
@@ -375,9 +381,18 @@ export function AnalyticsQualityPage() {
         <h2>Session Quality</h2>
         <div className="stat-grid">
           <StatCard label="Total Sessions" value={String(overall.sessions)} />
-          <StatCard label="Delivery Rate" value={`${deliveryRate}%`} />
-          <StatCard label="One-Shot Rate" value={`${oneShotRate}%`} />
-          <StatCard label="Abort Rate" value={`${abortRate}%`} />
+          <StatCard
+            label="Delivery Rate"
+            value={deliveryRate === null ? "Unavailable" : `${deliveryRate}%`}
+          />
+          <StatCard
+            label="One-Shot Rate"
+            value={oneShotRate === null ? "Unavailable" : `${oneShotRate}%`}
+          />
+          <StatCard
+            label="Abort Rate"
+            value={abortRate === null ? "Unavailable" : `${abortRate}%`}
+          />
         </div>
       </section>
 

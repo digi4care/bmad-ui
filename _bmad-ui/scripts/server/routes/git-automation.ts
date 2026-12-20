@@ -38,6 +38,12 @@ async function updateSessionGitAutomation(sessionId: string, gitAutomation: Sess
   await upsertAnalyticsSession({ sessionId, gitAutomation }, getProjectPaths())
 }
 
+function isAcpOnlySessionRecord(entry: { sessionId: string; acpSessionId?: string | null; worktreePath?: string | null } | undefined): boolean {
+  if (!entry) return false
+  const acpSessionId = typeof entry.acpSessionId === "string" ? entry.acpSessionId.trim() : ""
+  return acpSessionId.length > 0 && acpSessionId === entry.sessionId && !entry.worktreePath
+}
+
 type MainRollbackResult = { restored: boolean; note: string }
 
 async function rollbackMainAfterFailedPush(
@@ -290,6 +296,13 @@ export async function handleGitAutomationRoutes(
   if (runMatch && req.method === "POST") {
     const sessionId = decodeURIComponent(runMatch[1])
     try {
+      const store = await readAnalyticsStore()
+      const entry = store.sessions[sessionId]
+      if (isAcpOnlySessionRecord(entry)) {
+        res.writeHead(409, { "Content-Type": "application/json" })
+        res.end(JSON.stringify({ error: "Git automation is unavailable for ACP-only sessions.", sessionId }))
+        return true
+      }
       const result = await runGitAutomationForSession(sessionId)
       res.writeHead(200, { "Content-Type": "application/json" })
       res.end(JSON.stringify(result))
@@ -306,6 +319,11 @@ export async function handleGitAutomationRoutes(
     const store = await readAnalyticsStore()
     const entry = store.sessions[sessionId]
     if (!entry) { res.writeHead(404); res.end(JSON.stringify({ error: "session not found" })); return true }
+    if (isAcpOnlySessionRecord(entry)) {
+      res.writeHead(409, { "Content-Type": "application/json" })
+      res.end(JSON.stringify({ error: "Git automation is unavailable for ACP-only sessions.", sessionId }))
+      return true
+    }
     const ga: SessionGitAutomationState = { enabled: await readGitAutomationEnabled(), status: "skipped", summary: "Git automation skipped.", canRun: false, canSkip: false, error: null }
     await updateSessionGitAutomation(sessionId, ga)
     res.writeHead(200, { "Content-Type": "application/json" })
@@ -319,6 +337,13 @@ export async function handleGitAutomationRoutes(
       const body = await parseJsonBody<{ action?: string }>(req)
       const sessionId = decodeURIComponent(sessionMatch[1])
       if (body?.action === "run") {
+        const store = await readAnalyticsStore()
+        const entry = store.sessions[sessionId]
+        if (isAcpOnlySessionRecord(entry)) {
+          res.writeHead(409, { "Content-Type": "application/json" })
+          res.end(JSON.stringify({ error: "Git automation is unavailable for ACP-only sessions.", sessionId }))
+          return true
+        }
         const result = await runGitAutomationForSession(sessionId)
         res.writeHead(200, { "Content-Type": "application/json" })
         res.end(JSON.stringify(result))
@@ -328,6 +353,11 @@ export async function handleGitAutomationRoutes(
         const store = await readAnalyticsStore()
         const entry = store.sessions[sessionId]
         if (!entry) { res.writeHead(404); res.end(JSON.stringify({ error: "session not found" })); return true }
+        if (isAcpOnlySessionRecord(entry)) {
+          res.writeHead(409, { "Content-Type": "application/json" })
+          res.end(JSON.stringify({ error: "Git automation is unavailable for ACP-only sessions.", sessionId }))
+          return true
+        }
         const ga: SessionGitAutomationState = { enabled: await readGitAutomationEnabled(), status: "skipped", summary: "Git automation skipped.", canRun: false, canSkip: false, error: null }
         await updateSessionGitAutomation(sessionId, ga)
         res.writeHead(200, { "Content-Type": "application/json" })

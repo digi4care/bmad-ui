@@ -157,7 +157,7 @@ export async function handleAcpSessionRoutes(
       return true
     }
     try {
-      sessions.cancel(id)
+      await sessions.cancel(id)
       sendJson(res, 202, { accepted: true })
     } catch (error) {
       sendSessionError(res, error)

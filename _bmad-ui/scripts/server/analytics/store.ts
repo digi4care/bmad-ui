@@ -1,7 +1,9 @@
 import { existsSync } from "node:fs"
-import { mkdir, readdir, readFile, realpath, writeFile } from "node:fs/promises"
+import type { Dirent } from "node:fs"
+import { mkdir, readdir, readFile, realpath, stat, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { getProjectPaths } from "../paths.ts"
+import type { ProjectPaths } from "../paths.ts"
 import {
   buildMode,
   getRuntimeLogsDir,
@@ -10,11 +12,28 @@ import {
   type RuntimeState,
 } from "../runtime/index.ts"
 import { SPRINT_STORY_STATUS_REGEX } from "../sprint/index.ts"
-import type { AgentSession, AnalyticsCostingData, SessionAnalyticsData } from "./costing.ts"
+import type {
+  AcpUsageCostData,
+  AcpUsageData,
+  AgentSession,
+  AnalyticsCostingData,
+  SessionAnalyticsData,
+} from "./costing.ts"
 import { parseTokenUsageFromLog } from "./costing.ts"
 
+type PersistedAcpAnalyticsSession = {
+  id?: unknown
+  status?: unknown
+  createdAt?: unknown
+  endedAt?: unknown
+  agentSessionId?: unknown
+  lastError?: unknown
+  harnessId?: unknown
+  harnessLabel?: unknown
+}
+
 export function getAnalyticsStorePath(
-  projectPaths: ReturnType<typeof getProjectPaths> = getProjectPaths()
+  projectPaths: ProjectPaths = getProjectPaths()
 ): string {
   return path.join(projectPaths.agentsDir, "agent-sessions.json")
 }
@@ -23,13 +42,13 @@ export const analyticsStorePath = getAnalyticsStorePath()
 export const agentSessionsPath = analyticsStorePath
 
 export function getLegacyAnalyticsStorePaths(
-  projectPaths: ReturnType<typeof getProjectPaths> = getProjectPaths()
+  projectPaths: ProjectPaths = getProjectPaths()
 ): string[] {
   return [path.join(projectPaths.projectRoot, "_bmad-ui", "agents", "agent-sessions.json")]
 }
 
 export function getAnalyticsStorePaths(
-  projectPaths: ReturnType<typeof getProjectPaths> = getProjectPaths()
+  projectPaths: ProjectPaths = getProjectPaths()
 ): string[] {
   return [getAnalyticsStorePath(projectPaths), ...getLegacyAnalyticsStorePaths(projectPaths)]
 }
@@ -154,9 +173,20 @@ export async function parseRuntimeStateRobust(): Promise<RuntimeState | null> {
 }
 
 export async function readAnalyticsStore(
-  projectPaths: ReturnType<typeof getProjectPaths> = getProjectPaths()
+  projectPaths: ProjectPaths = getProjectPaths()
 ): Promise<AnalyticsStore> {
-  return readAnalyticsStoreFromPaths(getAnalyticsStorePaths(projectPaths))
+  const store = await readAnalyticsStoreFromPaths(getAnalyticsStorePaths(projectPaths))
+  const acpSessions = await readAcpAnalyticsSessions(projectPaths)
+  if (Object.keys(acpSessions).length === 0) {
+    return store
+  }
+  return {
+    ...store,
+    sessions: {
+      ...store.sessions,
+      ...acpSessions,
+    },
+  }
 }
 
 async function readAnalyticsStoreFromPaths(
@@ -227,9 +257,309 @@ async function readAnalyticsStoreFromPaths(
   }
 }
 
+function normalizeAcpUsageCost(value: unknown): AcpUsageCostData | null | undefined {
+  if (value === undefined) {
+    return undefined
+  }
+  if (value === null) {
+    return null
+  }
+  if (!value || typeof value !== "object") {
+    return undefined
+  }
+  const cost = value as { amount?: unknown; currency?: unknown; _meta?: unknown }
+  if (typeof cost.amount !== "number" || !Number.isFinite(cost.amount)) {
+    return undefined
+  }
+  if (typeof cost.currency !== "string" || cost.currency.trim().length === 0) {
+    return undefined
+  }
+  const normalized: AcpUsageCostData = {
+    amount: cost.amount,
+    currency: cost.currency,
+  }
+  if (cost._meta === null || (cost._meta && typeof cost._meta === "object" && !Array.isArray(cost._meta))) {
+    normalized._meta = cost._meta as Record<string, unknown> | null
+  }
+  return normalized
+}
+
+function normalizeAcpUsageEvent(value: unknown): AcpUsageData | null {
+  if (!value || typeof value !== "object") {
+    return null
+  }
+  const event = value as { type?: unknown; used?: unknown; size?: unknown; cost?: unknown }
+  if (event.type !== "usage_update") {
+    return null
+  }
+  if (typeof event.used !== "number" || !Number.isFinite(event.used)) {
+    return null
+  }
+  if (typeof event.size !== "number" || !Number.isFinite(event.size)) {
+    return null
+  }
+  const normalized: AcpUsageData = {
+    used: event.used,
+    size: event.size,
+  }
+  const cost = normalizeAcpUsageCost(event.cost)
+  if (cost !== undefined) {
+    normalized.cost = cost
+  }
+  return normalized
+}
+
+type AcpUsageCacheEntry = {
+  mtimeMs: number
+  size: number
+  usage: AcpUsageData | null
+}
+
+const acpUsageCache = new Map<string, AcpUsageCacheEntry>()
+
+const ACP_PROJECT_CACHE_MAX = 8
+const acpProjectSessionsDirLru: string[] = []
+
+function pruneAcpProjectCache(
+  sessionsDir: string,
+  activeSessionDirs?: ReadonlySet<string>
+): void {
+  const prefix = `${sessionsDir}${path.sep}`
+  for (const key of acpSessionCache.keys()) {
+    if (
+      (key === sessionsDir || key.startsWith(prefix)) &&
+      (!activeSessionDirs || !activeSessionDirs.has(key))
+    ) {
+      acpSessionCache.delete(key)
+    }
+  }
+  for (const key of acpUsageCache.keys()) {
+    if (key === sessionsDir || key.startsWith(prefix)) {
+      const sessionDir = path.dirname(key)
+      if (!activeSessionDirs || !activeSessionDirs.has(sessionDir)) {
+        acpUsageCache.delete(key)
+      }
+    }
+  }
+}
+
+function forgetAcpProjectSessionsDir(sessionsDir: string): void {
+  const existing = acpProjectSessionsDirLru.indexOf(sessionsDir)
+  if (existing !== -1) {
+    acpProjectSessionsDirLru.splice(existing, 1)
+  }
+}
+
+function touchAcpProjectSessionsDir(sessionsDir: string): void {
+  forgetAcpProjectSessionsDir(sessionsDir)
+  acpProjectSessionsDirLru.push(sessionsDir)
+  while (acpProjectSessionsDirLru.length > ACP_PROJECT_CACHE_MAX) {
+    const evicted = acpProjectSessionsDirLru.shift()
+    if (evicted) {
+      pruneAcpProjectCache(evicted)
+    }
+  }
+}
+
+async function readAcpUsageFromEvents(eventsPath: string): Promise<AcpUsageData | null> {
+  let fileStat: { mtimeMs: number; size: number }
+  try {
+    const stats = await stat(eventsPath)
+    fileStat = { mtimeMs: stats.mtimeMs, size: stats.size }
+  } catch (error) {
+    if (error instanceof Error && "code" in error && (error as NodeJS.ErrnoException).code === "ENOENT") {
+      acpUsageCache.delete(eventsPath)
+      return null
+    }
+    return null
+  }
+
+  const cached = acpUsageCache.get(eventsPath)
+  if (cached && cached.mtimeMs === fileStat.mtimeMs && cached.size === fileStat.size) {
+    return cached.usage
+  }
+
+  let raw: string
+  try {
+    raw = await readFile(eventsPath, "utf8")
+  } catch (error) {
+    if (error instanceof Error && "code" in error && (error as NodeJS.ErrnoException).code === "ENOENT") {
+      acpUsageCache.delete(eventsPath)
+      return null
+    }
+    return null
+  }
+
+  let latest: AcpUsageData | null = null
+  for (const line of raw.split("\n")) {
+    const trimmed = line.trim()
+    if (!trimmed) {
+      continue
+    }
+    try {
+      const parsed = JSON.parse(trimmed) as unknown
+      const usage = normalizeAcpUsageEvent(parsed)
+      if (usage) {
+        latest = usage
+      }
+    } catch {
+      // Ignore malformed event lines; keep scanning for valid usage updates.
+    }
+  }
+  acpUsageCache.set(eventsPath, { ...fileStat, usage: latest })
+  return latest
+}
+
+type AcpSessionCacheEntry = {
+  sessionMtimeMs: number
+  sessionSize: number
+  eventsMtimeMs: number | null
+  eventsSize: number | null
+  session: SessionAnalyticsData | null
+}
+
+const acpSessionCache = new Map<string, AcpSessionCacheEntry>()
+
+async function readAcpSessionAnalytics(
+  sessionDir: string,
+  sessionPath: string,
+  eventsPath: string
+): Promise<SessionAnalyticsData | null> {
+  let sessionStat: { mtimeMs: number; size: number }
+  try {
+    const stats = await stat(sessionPath)
+    sessionStat = { mtimeMs: stats.mtimeMs, size: stats.size }
+  } catch (error) {
+    if (error instanceof Error && "code" in error && (error as NodeJS.ErrnoException).code === "ENOENT") {
+      acpSessionCache.delete(sessionDir)
+      acpUsageCache.delete(eventsPath)
+    }
+    return null
+  }
+
+  let eventsStat: { mtimeMs: number; size: number } | null = null
+  try {
+    const stats = await stat(eventsPath)
+    eventsStat = { mtimeMs: stats.mtimeMs, size: stats.size }
+  } catch (error) {
+    if (error instanceof Error && "code" in error && (error as NodeJS.ErrnoException).code === "ENOENT") {
+      acpUsageCache.delete(eventsPath)
+    } else {
+      return null
+    }
+  }
+
+  const cached = acpSessionCache.get(sessionDir)
+  if (
+    cached &&
+    cached.sessionMtimeMs === sessionStat.mtimeMs &&
+    cached.sessionSize === sessionStat.size &&
+    cached.eventsMtimeMs === (eventsStat?.mtimeMs ?? null) &&
+    cached.eventsSize === (eventsStat?.size ?? null)
+  ) {
+    return cached.session
+  }
+
+  try {
+    const raw = JSON.parse(await readFile(sessionPath, "utf8")) as unknown
+    const acpUsage = eventsStat ? await readAcpUsageFromEvents(eventsPath) : null
+    const normalized = normalizeAcpAnalyticsSession(raw, acpUsage)
+    acpSessionCache.set(sessionDir, {
+      sessionMtimeMs: sessionStat.mtimeMs,
+      sessionSize: sessionStat.size,
+      eventsMtimeMs: eventsStat?.mtimeMs ?? null,
+      eventsSize: eventsStat?.size ?? null,
+      session: normalized,
+    })
+    return normalized
+  } catch {
+    // Ignore unreadable or malformed ACP session files; analytics is best-effort.
+    return null
+  }
+}
+
+function normalizeAcpAnalyticsSession(
+  value: unknown,
+  acpUsage: AcpUsageData | null = null
+): SessionAnalyticsData | null {
+  if (!value || typeof value !== "object") {
+    return null
+  }
+  const session = value as PersistedAcpAnalyticsSession
+  const sessionId = typeof session.id === "string" && session.id.trim().length > 0 ? session.id : null
+  if (!sessionId) {
+    return null
+  }
+  const status = typeof session.status === "string" && session.status.trim().length > 0 ? session.status : "unknown"
+  const startedAt = typeof session.createdAt === "string" ? session.createdAt : ""
+  const endedAt = typeof session.endedAt === "string" && session.endedAt.trim().length > 0 ? session.endedAt : null
+  const error =
+    typeof session.lastError === "string" && session.lastError.trim().length > 0 ? session.lastError : null
+  const harnessLabel =
+    typeof session.harnessLabel === "string" && session.harnessLabel.trim().length > 0
+      ? session.harnessLabel
+      : null
+  const harnessId =
+    typeof session.harnessId === "string" && session.harnessId.trim().length > 0 ? session.harnessId : null
+
+  return {
+    sessionId,
+    storyId: null,
+    epicId: null,
+    skill: harnessLabel ?? harnessId ?? "acp-session",
+    model: "unknown",
+    status,
+    startedAt,
+    endedAt,
+    acpSessionId: sessionId,
+    error,
+    usage: null,
+    ...(acpUsage ? { acpUsage } : {}),
+  }
+}
+
+async function readAcpAnalyticsSessions(
+  projectPaths: ProjectPaths = getProjectPaths()
+): Promise<Record<string, SessionAnalyticsData>> {
+  const sessionsDir = path.join(projectPaths.projectDataDirectory, "agents", "acp-sessions")
+  let entries: Dirent[]
+  try {
+    entries = await readdir(sessionsDir, { withFileTypes: true })
+  } catch (error) {
+    if (error instanceof Error && "code" in error && (error as NodeJS.ErrnoException).code === "ENOENT") {
+      pruneAcpProjectCache(sessionsDir)
+      forgetAcpProjectSessionsDir(sessionsDir)
+      return {}
+    }
+    return {}
+  }
+
+  const activeSessionDirs = new Set<string>()
+  const sessions: Record<string, SessionAnalyticsData> = {}
+  for (const entry of entries) {
+    if (!entry.isDirectory()) {
+      continue
+    }
+    const sessionDir = path.join(sessionsDir, entry.name)
+    activeSessionDirs.add(sessionDir)
+    const sessionPath = path.join(sessionDir, "session.json")
+    const normalized = await readAcpSessionAnalytics(
+      sessionDir,
+      sessionPath,
+      path.join(sessionDir, "events.jsonl")
+    )
+    if (normalized) {
+      sessions[normalized.sessionId] = normalized
+    }
+  }
+  pruneAcpProjectCache(sessionsDir, activeSessionDirs)
+  touchAcpProjectSessionsDir(sessionsDir)
+  return sessions
+}
+
 export async function persistAnalyticsStore(
   store: AnalyticsStore,
-  projectPaths: ReturnType<typeof getProjectPaths> = getProjectPaths()
+  projectPaths: ProjectPaths = getProjectPaths()
 ): Promise<void> {
   const storePath = getAnalyticsStorePath(projectPaths)
   await mkdir(path.dirname(storePath), { recursive: true })
@@ -238,7 +568,7 @@ export async function persistAnalyticsStore(
 
 export async function upsertAnalyticsSession(
   update: Partial<SessionAnalyticsData> & { sessionId: string },
-  projectPaths: ReturnType<typeof getProjectPaths> = getProjectPaths()
+  projectPaths: ProjectPaths = getProjectPaths()
 ): Promise<void> {
   const store = await readAnalyticsStoreFromPaths([getAnalyticsStorePath(projectPaths)])
   const existing = store.sessions[update.sessionId] ?? {

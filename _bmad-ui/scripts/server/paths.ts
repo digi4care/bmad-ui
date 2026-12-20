@@ -1,7 +1,15 @@
 import path from "node:path"
 import { getProjectDataDirectory, getProjectRoot } from "./project-context.ts"
 
-export function getProjectPaths() {
+export type ProjectPaths = {
+  projectRoot: string
+  artifactsRoot: string
+  projectDataDirectory: string
+  agentsDir: string
+  sprintStatusFile: string
+}
+
+export function getProjectPaths(): ProjectPaths {
   const projectRoot = getProjectRoot()
   const artifactsRoot = path.join(projectRoot, "_bmad-output")
   const projectDataDirectory = getProjectDataDirectory()

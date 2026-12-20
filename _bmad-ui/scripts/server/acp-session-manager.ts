@@ -104,6 +104,8 @@ type SessionRuntime = {
   promptInFlight: boolean
   promptSettled: Promise<void> | null
   cancelRequested: boolean
+  cancelNotificationPending: boolean
+  queuedPrompts: string[]
   pendingPermissions: Map<string, PendingPermission>
   pendingConfigOption: { configId: string; value: string } | null
   lastSetConfigOption: { configId: string; value: string } | null
@@ -1303,6 +1305,8 @@ export class AcpSessionManager {
       promptInFlight: false,
       promptSettled: null,
       cancelRequested: false,
+      cancelNotificationPending: false,
+      queuedPrompts: [],
       pendingPermissions: new Map(),
       pendingConfigOption: null,
       lastSetConfigOption: null,
@@ -1514,18 +1518,58 @@ export class AcpSessionManager {
     if (session.state.status !== "active" || !session.connection || !agentSessionId) {
       throw new AcpSessionInactiveError()
     }
-    if (session.promptInFlight) throw new AcpSessionBusyError()
+    if (session.cancelNotificationPending || (session.promptInFlight && session.cancelRequested)) {
+      throw new AcpSessionBusyError()
+    }
     // Record acceptance synchronously so the event precedes every asynchronous
     // assistant event and is replayed to reconnecting clients from the buffer.
     this.appendEvent(session, { type: "prompt_sent", message })
+    if (session.promptInFlight) {
+      session.queuedPrompts.push(message)
+      return
+    }
+    this.startPrompt(session, message)
+  }
+
+  private startPrompt(session: SessionRuntime, message: string): void {
     session.promptInFlight = true
     session.cancelRequested = false
     const { promise, resolve } = deferred<void>()
     session.promptSettled = promise
-    void this.runPrompt(session, message).finally(resolve)
+    void this.runPrompt(session, message).finally(() => {
+      resolve()
+      this.drainQueuedPrompts(session)
+    })
   }
 
-  cancel(id: string): void {
+  private cancelQueuedPrompts(session: SessionRuntime): void {
+    if (session.queuedPrompts.length === 0) return
+    const queued = session.queuedPrompts.splice(0)
+    for (let index = 0; index < queued.length; index += 1) {
+      this.appendEvent(session, { type: "prompt_cancelled" }, { preserveCarry: true })
+    }
+  }
+
+  private drainQueuedPrompts(session: SessionRuntime): void {
+    if (session.cancelNotificationPending) return
+    if (session.queuedPrompts.length === 0) return
+    const agentSessionId = session.protocolAgentSessionId
+    if (session.state.status !== "active" || !session.connection || !agentSessionId) {
+      this.cancelQueuedPrompts(session)
+      return
+    }
+    // A shutdown-canceled in-flight prompt keeps promptInFlight true so child-exit
+    // close can persist the restore marker; never start a queued prompt in that state.
+    if (session.promptInFlight) {
+      this.cancelQueuedPrompts(session)
+      return
+    }
+    const next = session.queuedPrompts.shift()
+    if (next === undefined) return
+    this.startPrompt(session, next)
+  }
+
+  async cancel(id: string): Promise<void> {
     const session = this.sessions.get(id)
     if (!session) {
       if (this.archivedSessions.has(id)) throw new AcpSessionInactiveError()
@@ -1535,10 +1579,47 @@ export class AcpSessionManager {
     if (session.state.status !== "active" || !session.connection || !agentSessionId) {
       throw new AcpSessionInactiveError()
     }
-    session.cancelRequested = true
-    void session.connection.agent
-      .notify(acp.methods.agent.session.cancel, { sessionId: agentSessionId })
-      .catch(() => undefined)
+    if (session.cancelNotificationPending) {
+      throw new AcpSessionBusyError()
+    }
+    const promptSettled = session.promptSettled
+    const promptWasInFlight = session.promptInFlight
+    const queuedPrompts = promptWasInFlight ? session.queuedPrompts.splice(0) : []
+    if (promptWasInFlight) {
+      session.cancelNotificationPending = true
+    }
+    try {
+      await session.connection.agent.notify(acp.methods.agent.session.cancel, {
+        sessionId: agentSessionId,
+      })
+      if (promptWasInFlight && session.promptInFlight && session.promptSettled === promptSettled) {
+        session.cancelRequested = true
+      }
+      for (let index = 0; index < queuedPrompts.length; index += 1) {
+        this.appendEvent(session, { type: "prompt_cancelled" }, { preserveCarry: true })
+      }
+    } catch (error) {
+      if (promptWasInFlight) {
+        session.cancelNotificationPending = false
+        if (session.state.status === "active") {
+          session.queuedPrompts.unshift(...queuedPrompts)
+          if (!session.promptInFlight) {
+            this.drainQueuedPrompts(session)
+          }
+        } else if (
+          session.state.status === "failed" ||
+          session.state.status === "closed" ||
+          session.state.status === "stopping"
+        ) {
+          session.queuedPrompts.unshift(...queuedPrompts)
+          this.cancelQueuedPrompts(session)
+        }
+      }
+      throw error
+    }
+    if (promptWasInFlight) {
+      session.cancelNotificationPending = false
+    }
   }
 
   async setMode(id: string, modeId: string): Promise<void> {
@@ -1650,6 +1731,7 @@ export class AcpSessionManager {
     }
     for (const session of this.sessions.values()) {
       this.cancelPendingPermissions(session)
+      this.cancelQueuedPrompts(session)
       const agentSessionId = session.protocolAgentSessionId
       if (session.promptInFlight && session.connection && agentSessionId) {
         session.cancelRequested = true
@@ -2105,6 +2187,7 @@ export class AcpSessionManager {
       // Persisted marker only when a canceled in-flight prompt is closed at child exit: do not restore after restart.
       session.state.restoreOnRestart = false
     }
+    this.cancelQueuedPrompts(session)
     session.promptInFlight = false
     if (code === 0) {
       session.state.status = "closed"
@@ -2178,6 +2261,7 @@ export class AcpSessionManager {
     session.state.status = "failed"
     session.state.endedAt = new Date().toISOString()
     session.state.lastError = "ACP connection closed unexpectedly"
+    this.cancelQueuedPrompts(session)
     this.appendEvent(session, { type: "session_error", message: session.state.lastError })
     this.cancelPendingPermissions(session)
     this.endSubscribers(session)
@@ -2202,17 +2286,21 @@ export class AcpSessionManager {
     }
   }
 
-   private appendEvent(session: SessionRuntime, fields: Record<string, unknown>): void {
-     const rawType = String(fields.type)
-     const redacted = redactJsonValue(
-       fields,
-       session.secretValues,
-       true,
-       undefined,
-       ROOT_EVENT_SAFE_SUFFIX_VALUES,
-       false,
-       session.handleToRaw,
-     ) as Record<string, unknown>
+  private appendEvent(
+    session: SessionRuntime,
+    fields: Record<string, unknown>,
+    options?: { preserveCarry?: boolean },
+  ): void {
+    const rawType = String(fields.type)
+    const redacted = redactJsonValue(
+      fields,
+      session.secretValues,
+      true,
+      undefined,
+      ROOT_EVENT_SAFE_SUFFIX_VALUES,
+      false,
+      session.handleToRaw,
+    ) as Record<string, unknown>
     const type = String(redacted.type)
     if (isAgentTextChunkType(rawType)) {
       const text = chunkTextFromRest(fields)
@@ -2263,7 +2351,7 @@ export class AcpSessionManager {
       }
     }
     const isPromptBoundary =
-      rawType === "prompt_sent" ||
+      (rawType === "prompt_sent" && !session.promptInFlight) ||
       ((rawType === "prompt_completed" || rawType === "prompt_cancelled") &&
         session.state.status !== "stopping") ||
       // Prompt-level errors happen while the session is still active; the stream
@@ -2275,7 +2363,18 @@ export class AcpSessionManager {
     // emit a pending secret prefix before the completing tail chunk arrives. The
     // live drain boundary is handleConnectionClosed() (ACP/stdout EOF); persisted
     // replay uses end-of-log flushing.
-    if (isPromptBoundary) {
+    // Queued-prompt terminalization can happen while an active prompt is still
+    // streaming; preserve that prompt's pending secret carry so only its own
+    // terminal event (or EOF drain) becomes the flush boundary. A failed/closed
+    // session may also emit preserveCarry terminalization after promptInFlight is
+    // already false; keep carry until EOF/final flush in those terminal states.
+    const preserveCarry =
+      options?.preserveCarry === true &&
+      (session.promptInFlight ||
+        session.state.status === "stopping" ||
+        session.state.status === "failed" ||
+        session.state.status === "closed")
+    if (isPromptBoundary && !preserveCarry) {
       this.flushPendingChunkSuffix(session)
     }
     this.emitEvent(session, redacted)

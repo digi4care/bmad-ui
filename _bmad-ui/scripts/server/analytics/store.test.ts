@@ -1,9 +1,10 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vite-plus/test";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { getProjectPaths } from "../paths.ts";
 import { getActiveProjectRoot, setActiveProjectRoot } from "../project-context.ts";
+import { resolveProjectDataDirectory } from "../platform-paths.ts";
 import {
   backfillAnalyticsStore,
   getAnalyticsStorePath,
@@ -11,6 +12,11 @@ import {
   readAnalyticsStore,
   upsertAnalyticsSession,
 } from "./store.ts";
+
+vi.mock("node:fs/promises", async () => {
+  const actual = await vi.importActual("node:fs/promises");
+  return { ...actual, readFile: vi.fn(actual.readFile) };
+});
 
 const originalRoot = getActiveProjectRoot();
 const originalXdgDataHome = process.env.XDG_DATA_HOME;
@@ -225,5 +231,273 @@ describe("analytics persistence migration", () => {
     expect(osBackedStore.sessions).toEqual({});
     expect(await readFile(legacyAnalyticsPath)).toEqual(legacyAnalyticsBytes);
     expect(await readFile(legacyLogPath)).toEqual(legacyLogBytes);
+  });
+
+  it("surfaces a synthetic ACP session through project analytics without Copilot logs", async () => {
+    tempDirectory = await mkdtemp(path.join(os.tmpdir(), "bmad-acp-analytics-"));
+    const projectARoot = path.join(tempDirectory, "project-a");
+    const projectBRoot = path.join(tempDirectory, "project-b");
+    process.env.XDG_DATA_HOME = path.join(tempDirectory, "user-data");
+    setActiveProjectRoot(projectARoot);
+
+    const projectADataDir = resolveProjectDataDirectory(projectARoot);
+    const acpSessionId = "acp-session-a";
+    const acpSessionDir = path.join(projectADataDir, "agents", "acp-sessions", acpSessionId);
+    await mkdir(acpSessionDir, { recursive: true });
+    const initialAcpSession = {
+      id: acpSessionId,
+      harnessId: "harness-a",
+      harnessLabel: "ACP Harness",
+      projectRoot: projectARoot,
+      status: "closed",
+      createdAt: "2025-01-01T00:00:00.000Z",
+      endedAt: "2025-01-01T00:01:00.000Z",
+      agentSessionId: "agent-123",
+      lastError: null,
+    };
+    await writeFile(path.join(acpSessionDir, "session.json"), JSON.stringify(initialAcpSession));
+    await writeFile(path.join(acpSessionDir, "events.jsonl"), `${JSON.stringify({ type: "session_status", status: "closed" })}\n`);
+
+    const projectAStore = await readAnalyticsStore();
+    expect(projectAStore.sessions[acpSessionId]).toMatchObject({
+      sessionId: acpSessionId,
+      status: "closed",
+      startedAt: "2025-01-01T00:00:00.000Z",
+      endedAt: "2025-01-01T00:01:00.000Z",
+      acpSessionId: "acp-session-a",
+    });
+
+    const updatedAcpSession = { ...initialAcpSession, status: "failed", lastError: "boom" };
+    await writeFile(path.join(acpSessionDir, "session.json"), JSON.stringify(updatedAcpSession));
+    const updatedStore = await readAnalyticsStore();
+    expect(updatedStore.sessions[acpSessionId]).toMatchObject({
+      sessionId: acpSessionId,
+      status: "failed",
+      error: "boom",
+    });
+
+    setActiveProjectRoot(projectBRoot);
+    const projectBStore = await readAnalyticsStore();
+    expect(projectBStore.sessions[acpSessionId]).toBeUndefined();
+  });
+});
+
+describe("ACP analytics store cache", () => {
+  it("does not re-parse unchanged ACP events on subsequent reads", async () => {
+    tempDirectory = await mkdtemp(path.join(os.tmpdir(), "bmad-acp-cache-hit-"));
+    const projectRoot = path.join(tempDirectory, "project");
+    process.env.XDG_DATA_HOME = path.join(tempDirectory, "user-data");
+    setActiveProjectRoot(projectRoot);
+
+    const dataDir = resolveProjectDataDirectory(projectRoot);
+    const sessionId = "acp-cache-hit";
+    const sessionDir = path.join(dataDir, "agents", "acp-sessions", sessionId);
+    await mkdir(sessionDir, { recursive: true });
+    await writeFile(
+      path.join(sessionDir, "session.json"),
+      JSON.stringify({
+        id: sessionId,
+        harnessId: "harness-a",
+        harnessLabel: "ACP Harness",
+        projectRoot,
+        status: "closed",
+        createdAt: "2025-01-01T00:00:00.000Z",
+        endedAt: "2025-01-01T00:01:00.000Z",
+        agentSessionId: "agent-123",
+        lastError: null,
+      }),
+    );
+    const eventsPath = path.join(sessionDir, "events.jsonl");
+    await writeFile(eventsPath, `${JSON.stringify({ type: "usage_update", used: 1, size: 2 })}\n`);
+
+    const readFileMock = vi.mocked(readFile);
+    const eventsReadsBefore = readFileMock.mock.calls.filter((call) =>
+      String(call[0]).endsWith("events.jsonl"),
+    ).length;
+
+    const first = await readAnalyticsStore();
+    expect(first.sessions[sessionId]?.acpUsage).toMatchObject({ used: 1, size: 2 });
+    const eventsReadsAfterFirst = readFileMock.mock.calls.filter((call) =>
+      String(call[0]).endsWith("events.jsonl"),
+    ).length;
+    expect(eventsReadsAfterFirst).toBe(eventsReadsBefore + 1);
+
+    const second = await readAnalyticsStore();
+    expect(second.sessions[sessionId]?.acpUsage).toMatchObject({ used: 1, size: 2 });
+    const eventsReadsAfterSecond = readFileMock.mock.calls.filter((call) =>
+      String(call[0]).endsWith("events.jsonl"),
+    ).length;
+    expect(eventsReadsAfterSecond).toBe(eventsReadsAfterFirst);
+  });
+
+  it("invalidates cached ACP events when content is modified or appended", async () => {
+    tempDirectory = await mkdtemp(path.join(os.tmpdir(), "bmad-acp-cache-invalidate-"));
+    const projectRoot = path.join(tempDirectory, "project");
+    process.env.XDG_DATA_HOME = path.join(tempDirectory, "user-data");
+    setActiveProjectRoot(projectRoot);
+
+    const dataDir = resolveProjectDataDirectory(projectRoot);
+    const sessionId = "acp-cache-invalidate";
+    const sessionDir = path.join(dataDir, "agents", "acp-sessions", sessionId);
+    await mkdir(sessionDir, { recursive: true });
+    await writeFile(
+      path.join(sessionDir, "session.json"),
+      JSON.stringify({
+        id: sessionId,
+        harnessId: "harness-a",
+        harnessLabel: "ACP Harness",
+        projectRoot,
+        status: "closed",
+        createdAt: "2025-01-01T00:00:00.000Z",
+        endedAt: "2025-01-01T00:01:00.000Z",
+        agentSessionId: "agent-123",
+        lastError: null,
+      }),
+    );
+    const eventsPath = path.join(sessionDir, "events.jsonl");
+    await writeFile(eventsPath, `${JSON.stringify({ type: "usage_update", used: 1, size: 2 })}\n`);
+
+    const first = await readAnalyticsStore();
+    expect(first.sessions[sessionId]?.acpUsage).toMatchObject({ used: 1, size: 2 });
+
+    await writeFile(
+      eventsPath,
+      `${JSON.stringify({ type: "usage_update", used: 1, size: 2 })}\n${JSON.stringify({
+        type: "usage_update",
+        used: 3,
+        size: 4,
+      })}\n`,
+    );
+    const future = new Date(Date.now() + 1000);
+    await utimes(eventsPath, future, future);
+
+    const second = await readAnalyticsStore();
+    expect(second.sessions[sessionId]?.acpUsage).toMatchObject({ used: 3, size: 4 });
+  });
+});
+
+describe("ACP analytics store cache eviction", () => {
+  it("prunes removed-session ACP cache entries for the scanned project without thrashing other projects' caches", async () => {
+    tempDirectory = await mkdtemp(path.join(os.tmpdir(), "bmad-acp-cache-evict-"));
+    const projectARoot = path.join(tempDirectory, "project-a");
+    const projectBRoot = path.join(tempDirectory, "project-b");
+    await mkdir(projectARoot, { recursive: true });
+    await mkdir(projectBRoot, { recursive: true });
+    process.env.XDG_DATA_HOME = path.join(tempDirectory, "user-data");
+
+    const makeSession = async (projectRoot: string, sessionId: string) => {
+      setActiveProjectRoot(projectRoot);
+      const dataDir = resolveProjectDataDirectory(projectRoot);
+      const sessionDir = path.join(dataDir, "agents", "acp-sessions", sessionId);
+      await mkdir(sessionDir, { recursive: true });
+      await writeFile(
+        path.join(sessionDir, "session.json"),
+        JSON.stringify({
+          id: sessionId,
+          harnessId: "harness-a",
+          harnessLabel: "ACP Harness",
+          projectRoot,
+          status: "closed",
+          createdAt: "2025-01-01T00:00:00.000Z",
+          endedAt: "2025-01-01T00:01:00.000Z",
+          agentSessionId: "agent-123",
+          lastError: null,
+        }),
+      );
+      const eventsPath = path.join(sessionDir, "events.jsonl");
+      await writeFile(eventsPath, `${JSON.stringify({ type: "usage_update", used: 1, size: 2 })}\n`);
+      return { sessionDir, eventsPath };
+    };
+
+    const sessionA = "acp-cache-evict-a";
+    const sessionB = "acp-cache-evict-b";
+    const aFiles = await makeSession(projectARoot, sessionA);
+    const bFiles = await makeSession(projectBRoot, sessionB);
+
+    // Warm project A cache.
+    setActiveProjectRoot(projectARoot);
+    const firstA = await readAnalyticsStore();
+    expect(firstA.sessions[sessionA]?.acpUsage).toMatchObject({ used: 1, size: 2 });
+
+    // Warm project B cache.
+    setActiveProjectRoot(projectBRoot);
+    const firstB = await readAnalyticsStore();
+    expect(firstB.sessions[sessionB]?.acpUsage).toMatchObject({ used: 1, size: 2 });
+
+    // Record original mtimes for A files.
+    const { stat } = await import("node:fs/promises");
+    const sessionStatBefore = await stat(path.join(aFiles.sessionDir, "session.json"));
+    const eventsStatBefore = await stat(aFiles.eventsPath);
+
+    // Remove A's session directory.
+    await rm(aFiles.sessionDir, { recursive: true, force: true });
+
+    // Switch to A and read: should prune A's removed entry.
+    setActiveProjectRoot(projectARoot);
+    const afterRemoveA = await readAnalyticsStore();
+    expect(afterRemoveA.sessions[sessionA]).toBeUndefined();
+
+    // Recreate A session with identical content and restore original mtimes/sizes.
+    await mkdir(aFiles.sessionDir, { recursive: true });
+    await writeFile(
+      path.join(aFiles.sessionDir, "session.json"),
+      JSON.stringify({
+        id: sessionA,
+        harnessId: "harness-a",
+        harnessLabel: "ACP Harness",
+        projectRoot: projectARoot,
+        status: "closed",
+        createdAt: "2025-01-01T00:00:00.000Z",
+        endedAt: "2025-01-01T00:01:00.000Z",
+        agentSessionId: "agent-123",
+        lastError: null,
+      }),
+    );
+    await writeFile(aFiles.eventsPath, `${JSON.stringify({ type: "usage_update", used: 1, size: 2 })}\n`);
+    await utimes(path.join(aFiles.sessionDir, "session.json"), sessionStatBefore.mtime, sessionStatBefore.mtime);
+    await utimes(aFiles.eventsPath, eventsStatBefore.mtime, eventsStatBefore.mtime);
+
+    const readFileMock = vi.mocked(readFile);
+    const sessionReadsBefore = readFileMock.mock.calls.filter((call) =>
+      String(call[0]) === path.join(aFiles.sessionDir, "session.json"),
+    ).length;
+    const eventsReadsBefore = readFileMock.mock.calls.filter((call) =>
+      String(call[0]) === aFiles.eventsPath,
+    ).length;
+
+    setActiveProjectRoot(projectARoot);
+    const recreatedA = await readAnalyticsStore();
+    expect(recreatedA.sessions[sessionA]?.acpUsage).toMatchObject({ used: 1, size: 2 });
+
+    const sessionReadsAfter = readFileMock.mock.calls.filter((call) =>
+      String(call[0]) === path.join(aFiles.sessionDir, "session.json"),
+    ).length;
+    const eventsReadsAfter = readFileMock.mock.calls.filter((call) =>
+      String(call[0]) === aFiles.eventsPath,
+    ).length;
+    // Pruned stale entry must be re-read (not a false cache hit).
+    expect(sessionReadsAfter).toBeGreaterThan(sessionReadsBefore);
+    expect(eventsReadsAfter).toBeGreaterThan(eventsReadsBefore);
+
+    // Project B warm cache must remain intact (no re-reads, still present).
+    const bSessionReadsBefore = readFileMock.mock.calls.filter((call) =>
+      String(call[0]) === path.join(bFiles.sessionDir, "session.json"),
+    ).length;
+    const bEventsReadsBefore = readFileMock.mock.calls.filter((call) =>
+      String(call[0]) === bFiles.eventsPath,
+    ).length;
+
+    setActiveProjectRoot(projectBRoot);
+    const finalB = await readAnalyticsStore();
+    expect(finalB.sessions[sessionB]?.acpUsage).toMatchObject({ used: 1, size: 2 });
+
+    const bSessionReadsAfter = readFileMock.mock.calls.filter((call) =>
+      String(call[0]) === path.join(bFiles.sessionDir, "session.json"),
+    ).length;
+    const bEventsReadsAfter = readFileMock.mock.calls.filter((call) =>
+      String(call[0]) === bFiles.eventsPath,
+    ).length;
+    expect(bSessionReadsAfter).toBe(bSessionReadsBefore);
+    expect(bEventsReadsAfter).toBe(bEventsReadsBefore);
   });
 });
