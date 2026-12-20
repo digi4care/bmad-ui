@@ -25,6 +25,8 @@ const STOP_TIMEOUT_MS = 10_000
 const CHILD_STOP_TIMEOUT_MS = 5_000
 const CHILD_FORCE_STOP_TIMEOUT_MS = 2_000
 const POLL_INTERVAL_MS = 150
+const RENAME_MAX_ATTEMPTS = 5
+const RENAME_RETRY_DELAY_MS = 50
 const CONTROL_HEADER = "X-Bmad-UI-Control"
 
 const [, , command, ...args] = process.argv
@@ -335,10 +337,27 @@ async function writeInstanceRecord(record) {
       encoding: "utf8",
       mode: 0o600,
     })
-    await rename(temporaryPath, instancePath)
+    await renameWithRetry(temporaryPath, instancePath)
   } catch (error) {
     await rm(temporaryPath, { force: true })
     throw error
+  }
+}
+
+async function renameWithRetry(fromPath, toPath) {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      await rename(fromPath, toPath)
+      return
+    } catch (error) {
+      if (
+        (error?.code !== "EPERM" && error?.code !== "EBUSY") ||
+        attempt >= RENAME_MAX_ATTEMPTS
+      ) {
+        throw error
+      }
+      await delay(RENAME_RETRY_DELAY_MS)
+    }
   }
 }
 

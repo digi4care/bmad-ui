@@ -666,4 +666,90 @@ describe("launcher and process-tree lifecycle", () => {
     releaseAllWindowsJobHelpers()
   })
 
+  it("retries a transient EPERM rename failure while writing the instance record", {
+    timeout: 35_000,
+  }, async () => {
+    await ensureBuiltUiFixture()
+    const root = await temporaryRoot()
+    const env = {
+      ...process.env,
+      HOME: root,
+      XDG_DATA_HOME: path.join(root, "data"),
+      XDG_CONFIG_HOME: path.join(root, "config"),
+      APPDATA: root,
+      LOCALAPPDATA: root,
+    }
+    const { dataDir } = resolveUserDirectories({ homeDirectory: root, env })
+    const portProbe = createServer()
+    await new Promise((resolve) => portProbe.listen(0, "127.0.0.1", resolve))
+    const port = portProbe.address().port
+    await new Promise((resolve, reject) =>
+      portProbe.close((error) => (error ? reject(error) : resolve()))
+    )
+    const preloadPath = path.join(root, "fail-rename-once.mjs")
+    await writeFile(
+      preloadPath,
+      'if (process.argv[1]?.endsWith("bmad-ui.mjs")) {\n' +
+        '  const binding = process.binding("fs");\n' +
+        '  const original = binding.rename;\n' +
+        '  let failed = false;\n' +
+        '  binding.rename = function (oldPath, newPath, callback) {\n' +
+        '    if (!failed && typeof oldPath === "string" && oldPath.endsWith(".tmp")) {\n' +
+        '      failed = true;\n' +
+        '      const error = new Error("EPERM: operation not permitted, rename");\n' +
+        '      error.code = "EPERM";\n' +
+        '      if (typeof callback === "function") {\n' +
+        '        process.nextTick(() => callback(error));\n' +
+        '        return;\n' +
+        '      }\n' +
+        '      throw error;\n' +
+        '    }\n' +
+        '    return original.call(this, oldPath, newPath, callback);\n' +
+        '  };\n' +
+        '}\n'
+    )
+    env.NODE_OPTIONS = [env.NODE_OPTIONS, `--import=${pathToFileURL(preloadPath).href}`]
+      .filter(Boolean)
+      .join(" ")
+    const instancePath = path.join(dataDir, "instance.json")
+    let child
+    let stderr = ""
+    try {
+      child = spawn(process.execPath, [launcherPath, "start", "--port", String(port)], {
+        env,
+        stdio: ["ignore", "pipe", "pipe"],
+      })
+      child.stderr.setEncoding("utf8")
+      child.stderr.on("data", (chunk) => {
+        stderr += chunk
+      })
+      const exitCode = await new Promise((resolve, reject) => {
+        child.once("error", reject)
+        child.once("close", (code) => resolve(code))
+      })
+      assert.equal(exitCode, 0, stderr)
+      const record = JSON.parse(await readFile(instancePath, "utf8"))
+      assert.equal(Number.isInteger(record.pid), true, "instance record must contain an integer pid")
+    } finally {
+      try {
+        const record = JSON.parse(await readFile(instancePath, "utf8"))
+        if (record?.controlSecret) {
+          await fetch(`http://127.0.0.1:${port}/__bmad/control/shutdown`, {
+            method: "POST",
+            headers: { "X-Bmad-UI-Control": record.controlSecret },
+          }).catch(() => undefined)
+        }
+      } catch {
+        // No instance record was written.
+      }
+      if (child?.pid) {
+        try {
+          process.kill(child.pid)
+        } catch {
+          // Already exited.
+        }
+      }
+    }
+  })
+
 })
