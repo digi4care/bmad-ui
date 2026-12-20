@@ -4,6 +4,7 @@ const LEGACY_SKILL_MODEL_SEPARATOR = "::";
 
 type SkillModelQuality = {
 	sessions: number;
+	outcomeSessions: number;
 	oneShotRate: number;
 };
 
@@ -79,9 +80,9 @@ function buildSkillsFromBySkillModel(
 		left.localeCompare(right),
 	);
 	for (const [skill, entries] of sortedSkills) {
-		// Filter to models with enough sessions and sort by oneShotRate desc
+		// Filter to models with enough known outcomes and sort by oneShotRate desc
 		const qualified = entries
-			.filter((e) => e.metric.sessions >= MIN_SESSIONS_FOR_CONFIDENCE)
+			.filter((e) => (e.metric.outcomeSessions ?? 0) >= MIN_SESSIONS_FOR_CONFIDENCE)
 			.sort((a, b) => b.metric.oneShotRate - a.metric.oneShotRate);
 
 		if (qualified.length === 0) {
