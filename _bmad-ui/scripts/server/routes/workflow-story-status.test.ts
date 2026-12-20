@@ -35,7 +35,7 @@ function response() {
   };
 }
 
-async function createAcpFixture(): Promise<{
+async function createAcpFixture(mode: "stream" | "permission" = "stream"): Promise<{
   capturePath: string;
   projectRoot: string;
   registry: HarnessRegistryPort;
@@ -50,7 +50,7 @@ async function createAcpFixture(): Promise<{
     id: "9f2ac33d-5e1b-4b24-8e99-52ae06a5d170",
     label: "Selected ACP",
     command: process.execPath,
-    args: ["--input-type=module", "-e", fakeAcpAgentScript(capturePath, "stream")],
+    args: ["--input-type=module", "-e", fakeAcpAgentScript(capturePath, mode)],
     cwd: null,
     enabled: true,
     env: {},
@@ -114,6 +114,30 @@ async function waitForStoryStatus(
   throw new Error(`Sprint story ${storyId} did not reach ${status}`);
 }
 
+async function waitForPermissionPending(capturePath: string): Promise<void> {
+  const deadline = Date.now() + 5_000;
+  while (Date.now() < deadline) {
+    try {
+      const capture = JSON.parse(await readFile(capturePath, "utf8")) as FakeAgentCapture;
+      if (capture.permissionPending === true) return;
+    } catch {}
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error("The selected ACP did not reach the permission prompt");
+}
+
+async function waitForPermissionRequest(acpSessionId: string): Promise<string> {
+  const deadline = Date.now() + 5_000;
+  while (Date.now() < deadline) {
+    const events = acpSessionManager.bufferedEvents(acpSessionId) ?? [];
+    const permissionRequest = events.find((event) => event.type === "permission_request") as
+      | { requestId?: string }
+      | undefined;
+    if (permissionRequest?.requestId) return permissionRequest.requestId;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error("The selected ACP did not emit a permission request");
+}
 async function waitForPromptCompletion(acpSessionId: string) {
   const deadline = Date.now() + 5_000;
   while (Date.now() < deadline) {
@@ -137,7 +161,7 @@ afterEach(async () => {
 
 describe("selected ACP dev-story status lifecycle", () => {
   it("moves the sprint story to in-progress at start and review after successful completion", async () => {
-    const fixture = await createAcpFixture();
+    const fixture = await createAcpFixture("permission");
     const storyId = "7-4-dev-story-status";
     const started = await callApi(
       "/api/workflow/run-skill",
@@ -148,7 +172,6 @@ describe("selected ACP dev-story status lifecycle", () => {
     expect(started.json()).toMatchObject({ status: "started" });
 
     const { sprintStatusFile } = getProjectPaths();
-    const statusAtStart = await readFile(sprintStatusFile, "utf8");
     const capture = await waitForCapture(fixture.capturePath, `/bmad-dev-story ${storyId}`);
     expect(capture).toMatchObject({ cwd: fixture.projectRoot });
     const acpSessionId = acpSessionManager
@@ -156,10 +179,17 @@ describe("selected ACP dev-story status lifecycle", () => {
       .find((session) => session.projectRoot === fixture.projectRoot)?.id;
     expect(acpSessionId).toBeDefined();
     if (!acpSessionId) throw new Error("Expected selected ACP session ID");
+
+    await waitForPermissionPending(fixture.capturePath);
+    const statusAtStart = await readFile(sprintStatusFile, "utf8");
+    expect(statusAtStart).toMatch(new RegExp(`^${storyId}: in-progress$`, "m"));
+
+    const requestId = await waitForPermissionRequest(acpSessionId);
+    acpSessionManager.resolvePermission(acpSessionId, requestId, { optionId: "allow-once" });
+
     const completion = await waitForPromptCompletion(acpSessionId);
     expect(completion).toMatchObject({ type: "prompt_completed", stopReason: "end_turn" });
     const statusAtCompletion = await waitForStoryStatus(sprintStatusFile, storyId, "review");
-    expect(statusAtStart).toMatch(new RegExp(`^${storyId}: in-progress$`, "m"));
     expect(statusAtCompletion).toMatch(new RegExp(`^${storyId}: review$`, "m"));
   }, 10_000);
 });

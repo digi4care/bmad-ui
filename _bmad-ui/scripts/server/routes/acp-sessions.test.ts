@@ -1876,8 +1876,13 @@ describe("ACP session API", () => {
         "acp-sessions",
         sessionId,
       );
-      const persistedEventFiles = await readFilesRecursively(sessionDataDirectory);
-      const persistedEvents = persistedEventFiles.join("\n");
+      const persistedEventDeadline = Date.now() + 3_000;
+      let persistedEvents = "";
+      while (Date.now() < persistedEventDeadline) {
+        persistedEvents = (await readFilesRecursively(sessionDataDirectory)).join("\n");
+        if (persistedEvents.includes("session_error")) break;
+        await delay(25);
+      }
       expect(persistedEvents).not.toContain(secret);
       expect(persistedEvents).toContain("session_error");
       if (persistedEvents.includes("FAKE_STDERR_DIAGNOSTIC")) {
