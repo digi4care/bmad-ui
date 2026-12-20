@@ -26,7 +26,7 @@ export type FakeAgentCapture = {
 
 export function fakeAcpAgentScript(
   capturePath: string,
-  mode: "stream" | "cancel" | "prompt-error" | "permission" | "session-options" | "session-options-no-mode-update" | "session-options-config-rejected" | "connection-close" | "connection-close-cancel" | "held-stdout-exit" | "trailing-partial" | "late-stderr" | "other-stream-text" | "partial-session-id" | "session-options-partial" | "session-new-rejected" | "unknown-root-control" | "cross-type-chunk" | "hostile-event-envelope" | "literal-redacted-marker" | "embedded-redacted-marker" | "stderr-redacted-marker" | "shutdown-tail" | "shutdown-last-error" | "cancel-race",
+  mode: "stream" | "cancel" | "prompt-error" | "permission" | "session-options" | "session-options-no-mode-update" | "session-options-config-rejected" | "connection-close" | "connection-close-cancel" | "held-stdout-exit" | "trailing-partial" | "late-stderr" | "other-stream-text" | "partial-session-id" | "session-options-partial" | "session-new-rejected" | "unknown-root-control" | "cross-type-chunk" | "hostile-event-envelope" | "literal-redacted-marker" | "embedded-redacted-marker" | "stderr-redacted-marker" | "shutdown-tail" | "shutdown-last-error" | "cancel-race" | "held-prompt",
   permissionOptionIds?: readonly string[]
 ) {
   const sdkUrl = import.meta.resolve("@agentclientprotocol/sdk")
@@ -42,6 +42,7 @@ const permissionOptionIds = ${JSON.stringify(permissionOptionIds ?? null)}
 let sessionCwd = ""
 let pendingPrompt = null
 let promptCount = 0
+let firstPromptHeld = false
 let orphanChild = null
 let sessionConfigOptions = []
 let stopping = false
@@ -220,6 +221,21 @@ app.onRequest(acp.methods.agent.session.prompt, async ({ params, client }) => {
     .join("")
   await save({ cwd: sessionCwd, pid: process.pid, prompt })
   promptCount += 1
+  if (mode === "held-prompt" && !firstPromptHeld) {
+    firstPromptHeld = true
+    await save({ promptReady: true, prompt })
+    while (true) {
+      try {
+        await readFile(\`\${capturePath}.release\`, "utf8")
+        break
+      } catch {}
+      const { promise: delayPromise, resolve: finishDelay } = Promise.withResolvers()
+      setTimeout(finishDelay, 25)
+      await delayPromise
+    }
+    await save({ promptReleased: true })
+    return { stopReason: "end_turn" }
+  }
   if (mode === "held-stdout-exit") {
     const configuredSecret = process.env.BMAD_UI_TEST_SECRET ?? ""
     if (configuredSecret) {

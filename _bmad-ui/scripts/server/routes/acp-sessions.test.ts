@@ -79,7 +79,8 @@ async function createFixture(
     | "embedded-redacted-marker"
     | "stderr-redacted-marker"
     | "shutdown-last-error"
-    | "shutdown-tail",
+    | "shutdown-tail"
+    | "held-prompt",
   initialSessionManager: AcpSessionManager = new AcpSessionManager(),
   initialLocalWorkspaceRoot?: string,
   initialEnv?: Record<string, string>,
@@ -4931,5 +4932,40 @@ describe("ACP session API", () => {
       await manager.shutdown().catch(() => undefined);
     }
   }, 15_000);
+
+  it("queues a follow-up prompt while the first prompt is active", async () => {
+    const manager = new AcpSessionManager();
+    sessionManagers.add(manager);
+    const fixture = await createFixture("held-prompt", manager);
+    const sessionId = await startSession(fixture.origin, fixture.harness.id);
+    const sessionUrl = `${fixture.origin}/api/acp/sessions/${encodeURIComponent(sessionId)}`;
+    const eventsResponse = await fetch(`${sessionUrl}/events`);
+    const reader = eventsResponse.body?.getReader();
+    try {
+      if (!reader) throw new Error("ACP event stream did not have a response body");
+      const nextEvent = createEventReader(reader);
+      await nextEventWithin(nextEvent);
+      const promptResponse = await fetch(`${sessionUrl}/prompt`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message: "Prompt A" }),
+      });
+      expect(promptResponse.status).toBe(202);
+      await nextEventWithin(nextEvent);
+      await waitForCapture(fixture.capturePath, (capture) => capture.promptReady === true);
+
+      expect(() => manager.enqueuePrompt(sessionId, "Follow-up prompt")).not.toThrow();
+
+      await writeFile(`${fixture.capturePath}.release`, "release", "utf8");
+      await waitForCapture(fixture.capturePath, (capture) => capture.prompt?.includes("Follow-up prompt") === true);
+
+      const runtime = (manager as any).sessions.get(sessionId);
+      await (runtime.promptSettled as Promise<void>);
+    } finally {
+      await reader?.cancel().catch(() => undefined);
+      await manager.shutdown().catch(() => undefined);
+    }
+  }, 15_000);
+
 
 });

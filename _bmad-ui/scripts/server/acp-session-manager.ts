@@ -104,6 +104,7 @@ type SessionRuntime = {
   promptInFlight: boolean
   promptSettled: Promise<void> | null
   cancelRequested: boolean
+  queuedPrompts: string[]
   pendingPermissions: Map<string, PendingPermission>
   pendingConfigOption: { configId: string; value: string } | null
   lastSetConfigOption: { configId: string; value: string } | null
@@ -1303,6 +1304,7 @@ export class AcpSessionManager {
       promptInFlight: false,
       promptSettled: null,
       cancelRequested: false,
+      queuedPrompts: [],
       pendingPermissions: new Map(),
       pendingConfigOption: null,
       lastSetConfigOption: null,
@@ -1514,15 +1516,43 @@ export class AcpSessionManager {
     if (session.state.status !== "active" || !session.connection || !agentSessionId) {
       throw new AcpSessionInactiveError()
     }
-    if (session.promptInFlight) throw new AcpSessionBusyError()
     // Record acceptance synchronously so the event precedes every asynchronous
     // assistant event and is replayed to reconnecting clients from the buffer.
     this.appendEvent(session, { type: "prompt_sent", message })
+    if (session.promptInFlight) {
+      session.queuedPrompts.push(message)
+      return
+    }
+    this.startPrompt(session, message)
+  }
+
+  private startPrompt(session: SessionRuntime, message: string): void {
     session.promptInFlight = true
     session.cancelRequested = false
     const { promise, resolve } = deferred<void>()
     session.promptSettled = promise
-    void this.runPrompt(session, message).finally(resolve)
+    void this.runPrompt(session, message).finally(() => {
+      resolve()
+      this.drainQueuedPrompts(session)
+    })
+  }
+
+  private drainQueuedPrompts(session: SessionRuntime): void {
+    if (session.queuedPrompts.length === 0) return
+    const agentSessionId = session.protocolAgentSessionId
+    if (session.state.status !== "active" || !session.connection || !agentSessionId) {
+      session.queuedPrompts.length = 0
+      return
+    }
+    // A shutdown-canceled in-flight prompt keeps promptInFlight true so child-exit
+    // close can persist the restore marker; never start a queued prompt in that state.
+    if (session.promptInFlight) {
+      session.queuedPrompts.length = 0
+      return
+    }
+    const next = session.queuedPrompts.shift()
+    if (next === undefined) return
+    this.startPrompt(session, next)
   }
 
   async cancel(id: string): Promise<void> {

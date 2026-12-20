@@ -524,7 +524,7 @@ async function queuePlanningStage(fixture: AcpFixture): Promise<string> {
 }
 
 describe("planned stage ACP lifecycle", () => {
-  it("starts a queued stage through ACP and retains prompt and follow-up in session detail", async () => {
+  it("starts a queued stage through ACP and accepts a follow-up while legacy/Copilot userMessages remains empty", async () => {
     const fixture = await createAcpFixture();
     const sessionId = await queuePlanningStage(fixture);
     const planned = await callApi(
