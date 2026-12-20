@@ -1606,7 +1606,11 @@ export class AcpSessionManager {
           if (!session.promptInFlight) {
             this.drainQueuedPrompts(session)
           }
-        } else if (session.state.status === "failed" || session.state.status === "closed") {
+        } else if (
+          session.state.status === "failed" ||
+          session.state.status === "closed" ||
+          session.state.status === "stopping"
+        ) {
           session.queuedPrompts.unshift(...queuedPrompts)
           this.cancelQueuedPrompts(session)
         }

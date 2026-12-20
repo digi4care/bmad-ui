@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs"
 import type { Dirent } from "node:fs"
-import { mkdir, readdir, readFile, realpath, writeFile } from "node:fs/promises"
+import { mkdir, readdir, readFile, realpath, stat, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { getProjectPaths } from "../paths.ts"
 import type { ProjectPaths } from "../paths.ts"
@@ -309,12 +309,38 @@ function normalizeAcpUsageEvent(value: unknown): AcpUsageData | null {
   return normalized
 }
 
+type AcpUsageCacheEntry = {
+  mtimeMs: number
+  size: number
+  usage: AcpUsageData | null
+}
+
+const acpUsageCache = new Map<string, AcpUsageCacheEntry>()
+
 async function readAcpUsageFromEvents(eventsPath: string): Promise<AcpUsageData | null> {
+  let fileStat: { mtimeMs: number; size: number }
+  try {
+    const stats = await stat(eventsPath)
+    fileStat = { mtimeMs: stats.mtimeMs, size: stats.size }
+  } catch (error) {
+    if (error instanceof Error && "code" in error && (error as NodeJS.ErrnoException).code === "ENOENT") {
+      acpUsageCache.delete(eventsPath)
+      return null
+    }
+    return null
+  }
+
+  const cached = acpUsageCache.get(eventsPath)
+  if (cached && cached.mtimeMs === fileStat.mtimeMs && cached.size === fileStat.size) {
+    return cached.usage
+  }
+
   let raw: string
   try {
     raw = await readFile(eventsPath, "utf8")
   } catch (error) {
     if (error instanceof Error && "code" in error && (error as NodeJS.ErrnoException).code === "ENOENT") {
+      acpUsageCache.delete(eventsPath)
       return null
     }
     return null
@@ -336,7 +362,76 @@ async function readAcpUsageFromEvents(eventsPath: string): Promise<AcpUsageData 
       // Ignore malformed event lines; keep scanning for valid usage updates.
     }
   }
+  acpUsageCache.set(eventsPath, { ...fileStat, usage: latest })
   return latest
+}
+
+type AcpSessionCacheEntry = {
+  sessionMtimeMs: number
+  sessionSize: number
+  eventsMtimeMs: number | null
+  eventsSize: number | null
+  session: SessionAnalyticsData | null
+}
+
+const acpSessionCache = new Map<string, AcpSessionCacheEntry>()
+
+async function readAcpSessionAnalytics(
+  sessionDir: string,
+  sessionPath: string,
+  eventsPath: string
+): Promise<SessionAnalyticsData | null> {
+  let sessionStat: { mtimeMs: number; size: number }
+  try {
+    const stats = await stat(sessionPath)
+    sessionStat = { mtimeMs: stats.mtimeMs, size: stats.size }
+  } catch (error) {
+    if (error instanceof Error && "code" in error && (error as NodeJS.ErrnoException).code === "ENOENT") {
+      acpSessionCache.delete(sessionDir)
+      acpUsageCache.delete(eventsPath)
+    }
+    return null
+  }
+
+  let eventsStat: { mtimeMs: number; size: number } | null = null
+  try {
+    const stats = await stat(eventsPath)
+    eventsStat = { mtimeMs: stats.mtimeMs, size: stats.size }
+  } catch (error) {
+    if (error instanceof Error && "code" in error && (error as NodeJS.ErrnoException).code === "ENOENT") {
+      acpUsageCache.delete(eventsPath)
+    } else {
+      return null
+    }
+  }
+
+  const cached = acpSessionCache.get(sessionDir)
+  if (
+    cached &&
+    cached.sessionMtimeMs === sessionStat.mtimeMs &&
+    cached.sessionSize === sessionStat.size &&
+    cached.eventsMtimeMs === (eventsStat?.mtimeMs ?? null) &&
+    cached.eventsSize === (eventsStat?.size ?? null)
+  ) {
+    return cached.session
+  }
+
+  try {
+    const raw = JSON.parse(await readFile(sessionPath, "utf8")) as unknown
+    const acpUsage = eventsStat ? await readAcpUsageFromEvents(eventsPath) : null
+    const normalized = normalizeAcpAnalyticsSession(raw, acpUsage)
+    acpSessionCache.set(sessionDir, {
+      sessionMtimeMs: sessionStat.mtimeMs,
+      sessionSize: sessionStat.size,
+      eventsMtimeMs: eventsStat?.mtimeMs ?? null,
+      eventsSize: eventsStat?.size ?? null,
+      session: normalized,
+    })
+    return normalized
+  } catch {
+    // Ignore unreadable or malformed ACP session files; analytics is best-effort.
+    return null
+  }
 }
 
 function normalizeAcpAnalyticsSession(
@@ -400,15 +495,13 @@ async function readAcpAnalyticsSessions(
     }
     const sessionDir = path.join(sessionsDir, entry.name)
     const sessionPath = path.join(sessionDir, "session.json")
-    try {
-      const raw = JSON.parse(await readFile(sessionPath, "utf8")) as unknown
-      const acpUsage = await readAcpUsageFromEvents(path.join(sessionDir, "events.jsonl"))
-      const normalized = normalizeAcpAnalyticsSession(raw, acpUsage)
-      if (normalized) {
-        sessions[normalized.sessionId] = normalized
-      }
-    } catch {
-      // Ignore unreadable or malformed ACP session files; analytics is best-effort.
+    const normalized = await readAcpSessionAnalytics(
+      sessionDir,
+      sessionPath,
+      path.join(sessionDir, "events.jsonl")
+    )
+    if (normalized) {
+      sessions[normalized.sessionId] = normalized
     }
   }
   return sessions

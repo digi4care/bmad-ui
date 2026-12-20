@@ -5488,4 +5488,67 @@ describe("ACP session API", () => {
   }, 30_000);
 
 
+  it("terminalizes queued follow-up prompts when cancel notify rejects while shutdown enters stopping", async () => {
+    const manager = new AcpSessionManager();
+    sessionManagers.add(manager);
+    const fixture = await createFixture("cancel", manager);
+    const sessionId = await startSession(fixture.origin, fixture.harness.id);
+    const sessionUrl = `${fixture.origin}/api/acp/sessions/${encodeURIComponent(sessionId)}`;
+    const eventsResponse = await fetch(`${sessionUrl}/events`);
+    const reader = eventsResponse.body?.getReader();
+    try {
+      if (!reader) throw new Error("ACP event stream did not have a response body");
+      const nextEvent = createEventReader(reader);
+      await nextEventWithin(nextEvent);
+      const promptResponse = await fetch(`${sessionUrl}/prompt`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message: "Prompt A" }),
+      });
+      expect(promptResponse.status).toBe(202);
+      await nextEventWithin(nextEvent);
+      await waitForCapture(fixture.capturePath, (capture) => capture.promptReady === true);
+
+      expect(() => manager.enqueuePrompt(sessionId, "Follow-up prompt B")).not.toThrow();
+      expect(() => manager.enqueuePrompt(sessionId, "Follow-up prompt C")).not.toThrow();
+
+      const runtime = (manager as any).sessions.get(sessionId);
+      runtime.connection.agent.notify = async () => {
+        runtime.state.status = "stopping";
+        throw new Error("simulated write failure");
+      };
+
+      await expect(manager.cancel(sessionId)).rejects.toThrow("simulated write failure");
+
+      if (runtime?.persistenceQueue) {
+        await (runtime.persistenceQueue as Promise<void>).catch(() => undefined);
+      }
+
+      const events = runtime.events as Array<{ type: string }>;
+      const cancelledEvents = events.filter((event) => event.type === "prompt_cancelled");
+      expect(cancelledEvents.length).toBeGreaterThanOrEqual(2);
+
+      const isAcpPromptInFlight = (evs: Array<{ type: string }>) => {
+        let inFlight = false;
+        for (const event of evs) {
+          if (event.type === "prompt_sent") inFlight = true;
+          else if (
+            inFlight &&
+            ["prompt_completed", "prompt_cancelled", "session_error", "session_closed"].includes(event.type)
+          ) {
+            inFlight = false;
+          }
+        }
+        return inFlight;
+      };
+      expect(isAcpPromptInFlight(events)).toBe(false);
+      expect(runtime.queuedPrompts).toEqual([]);
+      expect(runtime.state.status).toBe("stopping");
+    } finally {
+      await reader?.cancel().catch(() => undefined);
+      await manager.shutdown().catch(() => undefined);
+    }
+  }, 15_000);
+
+
 });
