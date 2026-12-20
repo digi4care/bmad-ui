@@ -2361,8 +2361,16 @@ export class AcpSessionManager {
     // replay uses end-of-log flushing.
     // Queued-prompt terminalization can happen while an active prompt is still
     // streaming; preserve that prompt's pending secret carry so only its own
-    // terminal event (or EOF drain) becomes the flush boundary.
-    if (isPromptBoundary && !(options?.preserveCarry && session.promptInFlight)) {
+    // terminal event (or EOF drain) becomes the flush boundary. A failed/closed
+    // session may also emit preserveCarry terminalization after promptInFlight is
+    // already false; keep carry until EOF/final flush in those terminal states.
+    const preserveCarry =
+      options?.preserveCarry === true &&
+      (session.promptInFlight ||
+        session.state.status === "stopping" ||
+        session.state.status === "failed" ||
+        session.state.status === "closed")
+    if (isPromptBoundary && !preserveCarry) {
       this.flushPendingChunkSuffix(session)
     }
     this.emitEvent(session, redacted)

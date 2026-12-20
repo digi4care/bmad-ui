@@ -5409,4 +5409,83 @@ describe("ACP session API", () => {
   }, 20_000);
 
 
+  it("does not flush pending secret carry when a queued prompt is terminalized after cancel failure", async () => {
+    const secret = "split-secret-value-ABC123";
+    const midpoint = Math.ceil(secret.length / 2);
+    const firstHalf = secret.slice(0, midpoint);
+    const secondHalf = secret.slice(midpoint);
+    const manager = new AcpSessionManager();
+    sessionManagers.add(manager);
+    const fixture = await createFixture("cancel", manager, undefined, {
+      BMAD_UI_TEST_SECRET: secret,
+    });
+    const sessionId = await startSession(fixture.origin, fixture.harness.id);
+    const sessionUrl = `${fixture.origin}/api/acp/sessions/${encodeURIComponent(sessionId)}`;
+    const eventsResponse = await fetch(`${sessionUrl}/events`);
+    const reader = eventsResponse.body?.getReader();
+    try {
+      if (!reader) throw new Error("ACP event stream did not have a response body");
+      const nextEvent = createEventReader(reader);
+      await nextEventWithin(nextEvent);
+      const promptResponse = await fetch(`${sessionUrl}/prompt`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message: "Prompt A" }),
+      });
+      expect(promptResponse.status).toBe(202);
+      await nextEventWithin(nextEvent);
+      await waitForCapture(fixture.capturePath, (capture) => capture.promptReady === true);
+
+      expect(() => manager.enqueuePrompt(sessionId, "Follow-up prompt B")).not.toThrow();
+
+      const runtimeStore = (manager as unknown as { sessions: Map<string, any> });
+      const runtime = runtimeStore.sessions.get(sessionId);
+      runtime.pendingChunkSuffixByType = { agent_message_chunk: firstHalf };
+
+      runtime.connection.agent.notify = async () => {
+        runtime.state.status = "failed";
+        runtime.connectionClosed = true;
+        runtime.promptInFlight = false;
+        throw new Error("simulated write failure");
+      };
+
+      await expect(manager.cancel(sessionId)).rejects.toThrow("simulated write failure");
+
+      if (runtime?.persistenceQueue) {
+        await (runtime.persistenceQueue as Promise<void>).catch(() => undefined);
+      }
+
+      const managerAny = manager as unknown as { appendEvent: (s: any, f: any) => void };
+      managerAny.appendEvent(runtime, {
+        type: "agent_message_chunk",
+        content: { type: "text", text: secondHalf },
+      });
+
+      if (runtime?.persistenceQueue) {
+        await (runtime.persistenceQueue as Promise<void>).catch(() => undefined);
+      }
+
+      const events = runtime.events as Array<{ type: string; content?: { text?: string } }>;
+      const liveText = events
+        .map((event) => (typeof event.content?.text === "string" ? event.content.text : ""))
+        .join("\n");
+      const joined = `${liveText}\n${JSON.stringify(events)}`;
+      expect(joined).not.toContain(secret);
+      expect(joined).not.toContain(firstHalf);
+      expect(joined).not.toContain(secondHalf);
+      expect(joined).toContain("[REDACTED]");
+
+      const projectDataDirectory = resolveProjectDataDirectory(fixture.projectRoot);
+      const persistedContents = (await readFilesRecursively(projectDataDirectory)).join("\n");
+      expect(persistedContents).not.toContain(secret);
+      expect(persistedContents).not.toContain(firstHalf);
+      expect(persistedContents).not.toContain(secondHalf);
+      expect(persistedContents).toContain("[REDACTED]");
+    } finally {
+      await reader?.cancel().catch(() => undefined);
+      await manager.shutdown().catch(() => undefined);
+    }
+  }, 30_000);
+
+
 });
