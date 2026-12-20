@@ -4853,4 +4853,83 @@ describe("ACP session API", () => {
       else process.env.XDG_DATA_HOME = previousXdgDataHome;
     }
   }, 15_000);
+
+  it("does not let a stale cancel flag leak into the next prompt", async () => {
+    const manager = new AcpSessionManager();
+    sessionManagers.add(manager);
+    const fixture = await createFixture("cancel-race", manager);
+    const sessionId = await startSession(fixture.origin, fixture.harness.id);
+    const eventsResponse = await fetch(
+      `${fixture.origin}/api/acp/sessions/${encodeURIComponent(sessionId)}/events`,
+    );
+    const reader = eventsResponse.body?.getReader();
+    try {
+      if (!reader) throw new Error("ACP event stream did not have a response body");
+      const nextEvent = createEventReader(reader);
+      await nextEventWithin(nextEvent);
+      const promptResponse = await fetch(
+        `${fixture.origin}/api/acp/sessions/${encodeURIComponent(sessionId)}/prompt`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ message: "Hold until cancelled" }),
+        },
+      );
+      expect(promptResponse.status).toBe(202);
+      await nextEventWithin(nextEvent); // prompt_sent
+      await waitForCapture(fixture.capturePath, (capture) => capture.promptReady === true);
+
+      const runtime = (manager as any).sessions.get(sessionId);
+      const connection = runtime.connection;
+      const originalNotify = connection.agent.notify.bind(connection.agent);
+      let releaseNotify!: () => void;
+      const notifyGate = new Promise<void>((resolve) => {
+        releaseNotify = resolve;
+      });
+      connection.agent.notify = (method: string, params: unknown) => {
+        const result = originalNotify(method, params);
+        if (String(method).includes("session/cancel")) {
+          return (result as Promise<unknown>).then(() => notifyGate);
+        }
+        return result;
+      };
+
+      const promptASettled = runtime.promptSettled as Promise<void>;
+
+      const cancelPromise = manager.cancel(sessionId);
+
+      await promptASettled;
+
+      const originalRequest = connection.agent.request.bind(connection.agent);
+      let releasePrompt!: () => void;
+      const promptGate = new Promise<void>((resolve) => {
+        releasePrompt = resolve;
+      });
+      connection.agent.request = (method: string, params: unknown) => {
+        const result = originalRequest(method, params);
+        if (String(method).includes("session/prompt")) {
+          return (result as Promise<unknown>).then((value) =>
+            promptGate.then(() => value),
+          );
+        }
+        return result;
+      };
+
+      manager.enqueuePrompt(sessionId, "Follow-up prompt");
+
+      releaseNotify();
+      await cancelPromise;
+
+      releasePrompt();
+      await (runtime.promptSettled as Promise<void>);
+
+      const events = runtime.events as Array<{ type: string }>;
+      expect(events.some((event) => event.type === "prompt_cancelled")).toBe(false);
+      expect(events.filter((event) => event.type === "prompt_completed").length).toBeGreaterThanOrEqual(2);
+    } finally {
+      await reader.cancel().catch(() => undefined);
+      await manager.shutdown().catch(() => undefined);
+    }
+  }, 15_000);
+
 });

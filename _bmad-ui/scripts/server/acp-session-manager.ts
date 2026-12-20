@@ -1535,10 +1535,14 @@ export class AcpSessionManager {
     if (session.state.status !== "active" || !session.connection || !agentSessionId) {
       throw new AcpSessionInactiveError()
     }
+    const promptSettled = session.promptSettled
+    const promptWasInFlight = session.promptInFlight
     await session.connection.agent.notify(acp.methods.agent.session.cancel, {
       sessionId: agentSessionId,
     })
-    session.cancelRequested = true
+    if (promptWasInFlight && session.promptInFlight && session.promptSettled === promptSettled) {
+      session.cancelRequested = true
+    }
   }
 
   async setMode(id: string, modeId: string): Promise<void> {
