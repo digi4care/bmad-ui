@@ -1,0 +1,12 @@
+{
+  "skills": {
+    "typescript-best-practices": {
+      "commit": "2b0ac4025116f7677cda34bc03827505885c0268",
+      "computedHash": "ee1e31497d555ed6374b2ad9790973b663a0080dd4072eb32d5b421a0e436355",
+      "skillPath": "skills/typescript-best-practices/SKILL.md",
+      "source": "ofershap/typescript-best-practices",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}
