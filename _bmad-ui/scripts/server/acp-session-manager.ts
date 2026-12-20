@@ -104,6 +104,7 @@ type SessionRuntime = {
   promptInFlight: boolean
   promptSettled: Promise<void> | null
   cancelRequested: boolean
+  cancelNotificationPending: boolean
   queuedPrompts: string[]
   pendingPermissions: Map<string, PendingPermission>
   pendingConfigOption: { configId: string; value: string } | null
@@ -1304,6 +1305,7 @@ export class AcpSessionManager {
       promptInFlight: false,
       promptSettled: null,
       cancelRequested: false,
+      cancelNotificationPending: false,
       queuedPrompts: [],
       pendingPermissions: new Map(),
       pendingConfigOption: null,
@@ -1516,6 +1518,9 @@ export class AcpSessionManager {
     if (session.state.status !== "active" || !session.connection || !agentSessionId) {
       throw new AcpSessionInactiveError()
     }
+    if (session.cancelNotificationPending || (session.promptInFlight && session.cancelRequested)) {
+      throw new AcpSessionBusyError()
+    }
     // Record acceptance synchronously so the event precedes every asynchronous
     // assistant event and is replayed to reconnecting clients from the buffer.
     this.appendEvent(session, { type: "prompt_sent", message })
@@ -1538,6 +1543,7 @@ export class AcpSessionManager {
   }
 
   private drainQueuedPrompts(session: SessionRuntime): void {
+    if (session.cancelNotificationPending) return
     if (session.queuedPrompts.length === 0) return
     const agentSessionId = session.protocolAgentSessionId
     if (session.state.status !== "active" || !session.connection || !agentSessionId) {
@@ -1565,13 +1571,36 @@ export class AcpSessionManager {
     if (session.state.status !== "active" || !session.connection || !agentSessionId) {
       throw new AcpSessionInactiveError()
     }
+    if (session.cancelNotificationPending) {
+      throw new AcpSessionBusyError()
+    }
     const promptSettled = session.promptSettled
     const promptWasInFlight = session.promptInFlight
-    await session.connection.agent.notify(acp.methods.agent.session.cancel, {
-      sessionId: agentSessionId,
-    })
-    if (promptWasInFlight && session.promptInFlight && session.promptSettled === promptSettled) {
-      session.cancelRequested = true
+    const queuedPrompts = promptWasInFlight ? session.queuedPrompts.splice(0) : []
+    if (promptWasInFlight) {
+      session.cancelNotificationPending = true
+    }
+    try {
+      await session.connection.agent.notify(acp.methods.agent.session.cancel, {
+        sessionId: agentSessionId,
+      })
+      if (promptWasInFlight && session.promptInFlight && session.promptSettled === promptSettled) {
+        session.cancelRequested = true
+      }
+    } catch (error) {
+      if (promptWasInFlight) {
+        session.cancelNotificationPending = false
+        if (session.state.status === "active") {
+          session.queuedPrompts.unshift(...queuedPrompts)
+          if (!session.promptInFlight) {
+            this.drainQueuedPrompts(session)
+          }
+        }
+      }
+      throw error
+    }
+    if (promptWasInFlight) {
+      session.cancelNotificationPending = false
     }
   }
 
@@ -2297,7 +2326,7 @@ export class AcpSessionManager {
       }
     }
     const isPromptBoundary =
-      rawType === "prompt_sent" ||
+      (rawType === "prompt_sent" && !session.promptInFlight) ||
       ((rawType === "prompt_completed" || rawType === "prompt_cancelled") &&
         session.state.status !== "stopping") ||
       // Prompt-level errors happen while the session is still active; the stream

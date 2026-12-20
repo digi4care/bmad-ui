@@ -26,7 +26,7 @@ export type FakeAgentCapture = {
 
 export function fakeAcpAgentScript(
   capturePath: string,
-  mode: "stream" | "cancel" | "prompt-error" | "permission" | "session-options" | "session-options-no-mode-update" | "session-options-config-rejected" | "connection-close" | "connection-close-cancel" | "held-stdout-exit" | "trailing-partial" | "late-stderr" | "other-stream-text" | "partial-session-id" | "session-options-partial" | "session-new-rejected" | "unknown-root-control" | "cross-type-chunk" | "hostile-event-envelope" | "literal-redacted-marker" | "embedded-redacted-marker" | "stderr-redacted-marker" | "shutdown-tail" | "shutdown-last-error" | "cancel-race" | "held-prompt",
+  mode: "stream" | "cancel" | "prompt-error" | "permission" | "session-options" | "session-options-no-mode-update" | "session-options-config-rejected" | "connection-close" | "connection-close-cancel" | "held-stdout-exit" | "trailing-partial" | "late-stderr" | "other-stream-text" | "partial-session-id" | "session-options-partial" | "session-new-rejected" | "unknown-root-control" | "cross-type-chunk" | "hostile-event-envelope" | "literal-redacted-marker" | "embedded-redacted-marker" | "stderr-redacted-marker" | "shutdown-tail" | "shutdown-last-error" | "cancel-race" | "held-prompt" | "queued-prompt-carry",
   permissionOptionIds?: readonly string[]
 ) {
   const sdkUrl = import.meta.resolve("@agentclientprotocol/sdk")
@@ -233,6 +233,38 @@ app.onRequest(acp.methods.agent.session.prompt, async ({ params, client }) => {
       setTimeout(finishDelay, 25)
       await delayPromise
     }
+    await save({ promptReleased: true })
+    return { stopReason: "end_turn" }
+  }
+  if (mode === "queued-prompt-carry" && promptCount === 1) {
+    const configuredSecret = process.env.BMAD_UI_TEST_SECRET ?? ""
+    const midpoint = Math.ceil(configuredSecret.length / 2)
+    const firstHalf = configuredSecret.slice(0, midpoint)
+    await client.notify(acp.methods.client.session.update, {
+      sessionId: params.sessionId,
+      update: {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: firstHalf },
+      },
+    })
+    await save({ promptReady: true, prompt })
+    while (true) {
+      try {
+        await readFile(\`\${capturePath}.release\`, "utf8")
+        break
+      } catch {}
+      const { promise: delayPromise, resolve: finishDelay } = Promise.withResolvers()
+      setTimeout(finishDelay, 25)
+      await delayPromise
+    }
+    const secondHalf = configuredSecret.slice(midpoint)
+    await client.notify(acp.methods.client.session.update, {
+      sessionId: params.sessionId,
+      update: {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: secondHalf },
+      },
+    })
     await save({ promptReleased: true })
     return { stopReason: "end_turn" }
   }
