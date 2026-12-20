@@ -5102,5 +5102,149 @@ describe("ACP session API", () => {
     }
   }, 15_000);
 
+  it("drops queued follow-up prompts on manager shutdown", async () => {
+    const manager = new AcpSessionManager();
+    sessionManagers.add(manager);
+    const fixture = await createFixture("cancel", manager);
+    const sessionId = await startSession(fixture.origin, fixture.harness.id);
+    const sessionUrl = `${fixture.origin}/api/acp/sessions/${encodeURIComponent(sessionId)}`;
+    const eventsResponse = await fetch(`${sessionUrl}/events`);
+    const reader = eventsResponse.body?.getReader();
+    try {
+      if (!reader) throw new Error("ACP event stream did not have a response body");
+      const nextEvent = createEventReader(reader);
+      await nextEventWithin(nextEvent);
+      const promptResponse = await fetch(`${sessionUrl}/prompt`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message: "Prompt A" }),
+      });
+      expect(promptResponse.status).toBe(202);
+      await nextEventWithin(nextEvent);
+      await waitForCapture(fixture.capturePath, (capture) => capture.promptReady === true);
+
+      expect(() => manager.enqueuePrompt(sessionId, "Follow-up prompt B")).not.toThrow();
+
+      await manager.shutdown();
+
+      const runtime = (manager as any).sessions.get(sessionId);
+      if (runtime?.promptSettled) {
+        await (runtime.promptSettled as Promise<void>).catch(() => undefined);
+      }
+      if (runtime?.persistenceQueue) {
+        await (runtime.persistenceQueue as Promise<void>).catch(() => undefined);
+      }
+
+      const cancelledEvents = (runtime.events as Array<{ type: string }>).filter(
+        (event) => event.type === "prompt_cancelled",
+      );
+      expect(cancelledEvents.length).toBeGreaterThanOrEqual(2);
+
+      const projectDataDirectory = resolveProjectDataDirectory(fixture.projectRoot);
+      const persistedContents = (await readFilesRecursively(projectDataDirectory)).join("\n");
+      expect((persistedContents.match(/"prompt_cancelled"/g) ?? []).length).toBeGreaterThanOrEqual(2);
+
+      expect(runtime.queuedPrompts).toEqual([]);
+      const capture = await readCapture(fixture.capturePath);
+      expect(capture.prompt).not.toContain("Follow-up prompt B");
+    } finally {
+      await reader?.cancel().catch(() => undefined);
+      await manager.shutdown().catch(() => undefined);
+    }
+  }, 15_000);
+
+  it("does not flush a queued prompt_cancelled secret carry while the active stream is running", async () => {
+    const secret = "split-secret-value-ABC123";
+    const midpoint = Math.ceil(secret.length / 2);
+    const firstHalf = secret.slice(0, midpoint);
+    const secondHalf = secret.slice(midpoint);
+    const manager = new AcpSessionManager();
+    sessionManagers.add(manager);
+    const fixture = await createFixture("shutdown-tail", manager, undefined, {
+      BMAD_UI_TEST_SECRET: secret,
+    });
+    const sessionId = await startSession(fixture.origin, fixture.harness.id);
+    const sessionUrl = `${fixture.origin}/api/acp/sessions/${encodeURIComponent(sessionId)}`;
+    const eventsResponse = await fetch(`${sessionUrl}/events`);
+    const reader = eventsResponse.body?.getReader();
+    try {
+      if (!reader) throw new Error("ACP event stream did not have a response body");
+      const nextEvent = createEventReader(reader);
+      const liveEvents: Array<{ type: string; [key: string]: unknown }> = [];
+      await nextEventWithin(nextEvent).then((e) => liveEvents.push(e));
+      const promptResponse = await fetch(`${sessionUrl}/prompt`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message: "Prompt A" }),
+      });
+      expect(promptResponse.status).toBe(202);
+      await nextEventWithin(nextEvent).then((e) => liveEvents.push(e));
+      await waitForCapture(fixture.capturePath, (capture) => capture.promptReady === true);
+
+      expect(() => manager.enqueuePrompt(sessionId, "Follow-up prompt B")).not.toThrow();
+
+      await manager.cancel(sessionId);
+
+      const runtime = (manager as any).sessions.get(sessionId);
+      await (runtime.promptSettled as Promise<void>).catch(() => undefined);
+      await waitForCapture(fixture.capturePath, (capture) => capture.tailSent === true);
+
+      let completedCount = liveEvents.filter((e) => e.type === "prompt_cancelled").length;
+      while (completedCount < 2) {
+        try {
+          const event = await nextEventWithin(nextEvent);
+          liveEvents.push(event);
+          if (event.type === "prompt_cancelled") completedCount += 1;
+        } catch {
+          break;
+        }
+      }
+
+      const collectText = (events: Array<{ type: string; [key: string]: unknown }>) =>
+        events
+          .filter((event) => event.type === "agent_message_chunk")
+          .flatMap((event) => {
+            const content = event.content as { text?: unknown } | undefined;
+            return typeof content?.text === "string" ? [content.text] : [];
+          })
+          .join("\n");
+
+      const liveText = collectText(liveEvents);
+      for (const value of [secret, firstHalf, secondHalf]) {
+        expect(liveText).not.toContain(value);
+      }
+      expect(liveText).toContain("[REDACTED]");
+
+      await manager.shutdown();
+
+      const replayResponse = await fetch(`${sessionUrl}/events`);
+      const replayReader = replayResponse.body?.getReader();
+      if (!replayReader) throw new Error("ACP replay stream did not have a response body");
+      const nextReplay = createEventReader(replayReader);
+      const replayedEvents: Array<{ type: string; [key: string]: unknown }> = [];
+      try {
+        while (true) replayedEvents.push(await nextEventWithin(nextReplay));
+      } catch (error) {
+        if (!(
+          error instanceof Error &&
+          error.message === "ACP event stream ended before the expected event arrived"
+        )) {
+          throw error;
+        }
+      } finally {
+        await replayReader.cancel().catch(() => undefined);
+      }
+      const replayedText = collectText(replayedEvents);
+      for (const value of [secret, firstHalf, secondHalf]) {
+        expect(replayedText).not.toContain(value);
+      }
+      expect(replayedText).toContain("[REDACTED]");
+    } finally {
+      await reader?.cancel().catch(() => undefined);
+      await manager.shutdown().catch(() => undefined);
+    }
+  }, 15_000);
+
+
 
 });

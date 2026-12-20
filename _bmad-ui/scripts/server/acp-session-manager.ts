@@ -1542,18 +1542,26 @@ export class AcpSessionManager {
     })
   }
 
+  private cancelQueuedPrompts(session: SessionRuntime): void {
+    if (session.queuedPrompts.length === 0) return
+    const queued = session.queuedPrompts.splice(0)
+    for (let index = 0; index < queued.length; index += 1) {
+      this.appendEvent(session, { type: "prompt_cancelled" }, { preserveCarry: true })
+    }
+  }
+
   private drainQueuedPrompts(session: SessionRuntime): void {
     if (session.cancelNotificationPending) return
     if (session.queuedPrompts.length === 0) return
     const agentSessionId = session.protocolAgentSessionId
     if (session.state.status !== "active" || !session.connection || !agentSessionId) {
-      session.queuedPrompts.length = 0
+      this.cancelQueuedPrompts(session)
       return
     }
     // A shutdown-canceled in-flight prompt keeps promptInFlight true so child-exit
     // close can persist the restore marker; never start a queued prompt in that state.
     if (session.promptInFlight) {
-      session.queuedPrompts.length = 0
+      this.cancelQueuedPrompts(session)
       return
     }
     const next = session.queuedPrompts.shift()
@@ -1586,6 +1594,9 @@ export class AcpSessionManager {
       })
       if (promptWasInFlight && session.promptInFlight && session.promptSettled === promptSettled) {
         session.cancelRequested = true
+      }
+      for (let index = 0; index < queuedPrompts.length; index += 1) {
+        this.appendEvent(session, { type: "prompt_cancelled" }, { preserveCarry: true })
       }
     } catch (error) {
       if (promptWasInFlight) {
@@ -1713,6 +1724,7 @@ export class AcpSessionManager {
     }
     for (const session of this.sessions.values()) {
       this.cancelPendingPermissions(session)
+      this.cancelQueuedPrompts(session)
       const agentSessionId = session.protocolAgentSessionId
       if (session.promptInFlight && session.connection && agentSessionId) {
         session.cancelRequested = true
@@ -2169,6 +2181,7 @@ export class AcpSessionManager {
       session.state.restoreOnRestart = false
     }
     session.promptInFlight = false
+    this.cancelQueuedPrompts(session)
     if (code === 0) {
       session.state.status = "closed"
       session.state.endedAt = new Date().toISOString()
@@ -2241,6 +2254,7 @@ export class AcpSessionManager {
     session.state.status = "failed"
     session.state.endedAt = new Date().toISOString()
     session.state.lastError = "ACP connection closed unexpectedly"
+    this.cancelQueuedPrompts(session)
     this.appendEvent(session, { type: "session_error", message: session.state.lastError })
     this.cancelPendingPermissions(session)
     this.endSubscribers(session)
@@ -2265,17 +2279,21 @@ export class AcpSessionManager {
     }
   }
 
-   private appendEvent(session: SessionRuntime, fields: Record<string, unknown>): void {
-     const rawType = String(fields.type)
-     const redacted = redactJsonValue(
-       fields,
-       session.secretValues,
-       true,
-       undefined,
-       ROOT_EVENT_SAFE_SUFFIX_VALUES,
-       false,
-       session.handleToRaw,
-     ) as Record<string, unknown>
+  private appendEvent(
+    session: SessionRuntime,
+    fields: Record<string, unknown>,
+    options?: { preserveCarry?: boolean },
+  ): void {
+    const rawType = String(fields.type)
+    const redacted = redactJsonValue(
+      fields,
+      session.secretValues,
+      true,
+      undefined,
+      ROOT_EVENT_SAFE_SUFFIX_VALUES,
+      false,
+      session.handleToRaw,
+    ) as Record<string, unknown>
     const type = String(redacted.type)
     if (isAgentTextChunkType(rawType)) {
       const text = chunkTextFromRest(fields)
@@ -2338,7 +2356,10 @@ export class AcpSessionManager {
     // emit a pending secret prefix before the completing tail chunk arrives. The
     // live drain boundary is handleConnectionClosed() (ACP/stdout EOF); persisted
     // replay uses end-of-log flushing.
-    if (isPromptBoundary) {
+    // Queued-prompt terminalization can happen while an active prompt is still
+    // streaming; preserve that prompt's pending secret carry so only its own
+    // terminal event (or EOF drain) becomes the flush boundary.
+    if (isPromptBoundary && !(options?.preserveCarry && session.promptInFlight)) {
       this.flushPendingChunkSuffix(session)
     }
     this.emitEvent(session, redacted)

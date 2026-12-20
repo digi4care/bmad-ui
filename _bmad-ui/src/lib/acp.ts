@@ -201,23 +201,21 @@ export function buildAcpChatItems(events: AcpSessionEvent[]): AcpChatItem[] {
   return items
 }
 
-// A prompt is in flight when the most recent prompt_sent has no terminal event
-// after it (completion, cancellation, error, or session close).
+// A prompt is in flight while there is at least one outstanding prompt_sent.
+// prompt_sent increments; prompt_completed/cancelled/session_error decrement one
+// (without going below zero); session_closed clears all outstanding prompts.
 export function isAcpPromptInFlight(events: AcpSessionEvent[]): boolean {
-  let inFlight = false
+  let outstanding = 0
   for (const event of events) {
     if (event.type === "prompt_sent") {
-      inFlight = true
-    } else if (
-      inFlight &&
-      ["prompt_completed", "prompt_cancelled", "session_error", "session_closed"].includes(
-        event.type
-      )
-    ) {
-      inFlight = false
+      outstanding += 1
+    } else if (event.type === "session_closed") {
+      outstanding = 0
+    } else if (["prompt_completed", "prompt_cancelled", "session_error"].includes(event.type)) {
+      if (outstanding > 0) outstanding -= 1
     }
   }
-  return inFlight
+  return outstanding > 0
 }
 
 export async function fetchAcpSession(sessionId: string): Promise<AcpSessionState | null> {

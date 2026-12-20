@@ -324,7 +324,7 @@ function WorkflowConfigSection() {
             "story-markdown mt-4 rounded border border-[var(--panel-border)] " +
             "bg-[rgba(2,10,16,0.66)] p-4 text-[var(--text)]"
           }
-          // biome-ignore lint/security/noDangerouslySetInnerHtml: trusted local analytics payload
+          // oxlint-disable-next-line react/no-danger
           dangerouslySetInnerHTML={{ __html: renderedYaml }}
         />
       )}
