@@ -1,1 +1,6 @@
-export { GridComponent, LegendComponent, TooltipComponent, VisualMapComponent } from "echarts/components"
+export {
+  GridComponent,
+  LegendComponent,
+  TooltipComponent,
+  VisualMapComponent,
+} from "echarts/components"
