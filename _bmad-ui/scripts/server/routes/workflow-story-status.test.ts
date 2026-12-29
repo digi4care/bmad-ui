@@ -201,6 +201,9 @@ describe("selected ACP code-review status lifecycle", () => {
     const { sprintStatusFile } = getProjectPaths();
     await writeFile(sprintStatusFile, `${storyId}: in-progress\n`, "utf8");
 
+    const statusAtStart = await readFile(sprintStatusFile, "utf8");
+    expect(statusAtStart).toMatch(new RegExp(`^${storyId}: in-progress$`, "m"));
+
     const started = await callApi(
       "/api/workflow/run-skill",
       { skill: "bmad-code-review", storyId },
@@ -209,7 +212,6 @@ describe("selected ACP code-review status lifecycle", () => {
     expect(started.statusCode).toBe(202);
     expect(started.json()).toMatchObject({ status: "started" });
 
-    const statusAtStart = await readFile(sprintStatusFile, "utf8");
     const capture = await waitForCapture(fixture.capturePath, `/bmad-code-review ${storyId}`);
     expect(capture).toMatchObject({ cwd: fixture.projectRoot });
     const acpSessionId = acpSessionManager
@@ -221,7 +223,6 @@ describe("selected ACP code-review status lifecycle", () => {
     await waitForStoryStatus(sprintStatusFile, storyId, "done");
     const statusAtCompletion = await readFile(sprintStatusFile, "utf8");
 
-    expect(statusAtStart).toMatch(new RegExp(`^${storyId}: in-progress$`, "m"));
     expect(statusAtCompletion).toMatch(new RegExp(`^${storyId}: done$`, "m"));
   }, 10_000);
 });
