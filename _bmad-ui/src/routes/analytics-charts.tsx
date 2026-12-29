@@ -33,26 +33,8 @@ let echartsRuntimePromise: Promise<EChartsCore> | null = null
 
 function loadEchartsRuntime(): Promise<EChartsCore> {
   if (!echartsRuntimePromise) {
-    echartsRuntimePromise = Promise.all([
-      import("echarts/core"),
-      import("echarts/charts"),
-      import("echarts/components"),
-      import("echarts/renderers"),
-    ])
-      .then(([core, charts, components, renderers]) => {
-        core.use([
-          charts.BarChart,
-          charts.HeatmapChart,
-          charts.LineChart,
-          charts.PieChart,
-          components.GridComponent,
-          components.LegendComponent,
-          components.TooltipComponent,
-          components.VisualMapComponent,
-          renderers.CanvasRenderer,
-        ])
-        return core
-      })
+    echartsRuntimePromise = import("./analytics-charts-runtime")
+      .then(({ loadEchartsRuntime: loadRuntime }) => loadRuntime())
       .catch((error: unknown) => {
         echartsRuntimePromise = null
         throw error

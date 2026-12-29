@@ -12,7 +12,7 @@
  * - skip-completed guard (outcome + agent_active_minutes required)
  */
 
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, resolve } from "node:path";
 import { execFileSync } from "node:child_process";
@@ -516,5 +516,80 @@ describe("parseCLISessionContent — project filter", () => {
 
     const result = parseCLISessionContent("test-sid", content, NON_COMMITTING);
     expect(result).toBeNull();
+  });
+});
+
+describe("sync-sessions session-data file lifecycle", () => {
+  it("creates the configured session-data file, then updates it on a later sync", () => {
+    const tempDir = mkdtempSync(resolve(tmpdir(), "sync-sessions-file-"));
+    const sessionsFile = resolve(tempDir, "sessions.json");
+    const copilotBase = resolve(tempDir, "copilot");
+    const vscodeBase = resolve(tempDir, "vscode");
+    const env = {
+      ...process.env,
+      VITEST: "",
+      BMAD_UI_SESSIONS_FILE: sessionsFile,
+      COPILOT_SESSION_STATE_DIR: copilotBase,
+      VSCODE_WORKSPACE_STORAGE_DIR: vscodeBase,
+      XDG_CONFIG_HOME: tempDir,
+    };
+
+    try {
+      const firstSessionDir = resolve(copilotBase, "session-a");
+      mkdirSync(firstSessionDir, { recursive: true });
+      writeFileSync(
+        resolve(firstSessionDir, "events.jsonl"),
+        makeSession([
+          baseStart("2026-04-01T10:00:00.000Z"),
+          {
+            type: "user.message",
+            timestamp: "2026-04-01T10:01:00.000Z",
+            data: { content: "Please review this code." },
+          },
+          {
+            type: "assistant.turn_end",
+            timestamp: "2026-04-01T10:02:00.000Z",
+          },
+        ]),
+      );
+
+      execFileSync(process.execPath, [syncSessionsPath, "--once"], {
+        encoding: "utf8",
+        env,
+      });
+
+      expect(existsSync(sessionsFile)).toBe(true);
+      const firstContent = readFileSync(sessionsFile, "utf8");
+      expect(firstContent).toContain("session-a");
+
+      const secondSessionDir = resolve(copilotBase, "session-b");
+      mkdirSync(secondSessionDir, { recursive: true });
+      writeFileSync(
+        resolve(secondSessionDir, "events.jsonl"),
+        makeSession([
+          baseStart("2026-04-02T10:00:00.000Z"),
+          {
+            type: "user.message",
+            timestamp: "2026-04-02T10:01:00.000Z",
+            data: { content: "Please review this code." },
+          },
+          {
+            type: "assistant.turn_end",
+            timestamp: "2026-04-02T10:02:00.000Z",
+          },
+        ]),
+      );
+
+      execFileSync(process.execPath, [syncSessionsPath, "--once"], {
+        encoding: "utf8",
+        env,
+      });
+
+      const secondContent = readFileSync(sessionsFile, "utf8");
+      expect(secondContent).not.toBe(firstContent);
+      expect(secondContent).toContain("session-b");
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
   });
 });
