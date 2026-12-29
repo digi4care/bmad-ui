@@ -1,11 +1,11 @@
-export type { EChartsRuntime } from "./analytics-charts-core"
+import type { EChartsRuntime } from "./analytics-charts-core"
 
-let runtimePromise: Promise<typeof import("echarts/core")> | null = null
+let runtimePromise: Promise<EChartsRuntime> | null = null
 
 // Load ECharts as separate lazy chunks so each emitted runtime asset stays below Vite's default
 // 500 kB warning threshold. Only chart/component/renderer modules used by analytics-charts.tsx
 // are imported, and registration remains explicit.
-export function loadEchartsRuntime(): Promise<typeof import("echarts/core")> {
+export function loadEchartsRuntime(): Promise<EChartsRuntime> {
   if (!runtimePromise) {
     runtimePromise = Promise.all([
       import("./analytics-charts-core"),
