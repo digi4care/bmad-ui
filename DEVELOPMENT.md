@@ -41,7 +41,7 @@ All commands run from `_bmad-ui`:
 
 End-to-end tests require Docker. When `pnpm run check:e2e` runs, Node.js Testcontainers builds and runs the runner image from `_bmad-ui/scripts/playwright-image/Dockerfile`; the runner installs app dependencies inside the container with pnpm and the frozen lockfile. No separate image build is needed, and no host browser binaries or system dependencies need to be installed.
 
-The runner installs `@playwright/test` 1.66.0 from the lockfile and builds the image tagged `bmad-ui-playwright:v1.66.0-noble` from `_bmad-ui/scripts/playwright-image/Dockerfile`, which derives from the pinned `mcr.microsoft.com/playwright:v1.66.0-noble` base image. The image includes `build-essential` and Python. It bundles Node.js v24.24.0 from the official tarball with architecture-specific SHA-256 verification so native dependencies can compile inside the container.
+The runner installs `@playwright/test` 1.66.1 from the lockfile and builds the image tagged `bmad-ui-playwright:v1.66.1-noble` from `_bmad-ui/scripts/playwright-image/Dockerfile`, which derives from the pinned `mcr.microsoft.com/playwright:v1.66.1-noble` base image. The image includes `build-essential` and Python. It bundles Node.js v24.24.0 from the official tarball with architecture-specific SHA-256 verification so native dependencies can compile inside the container.
 
 ## Testing
 
