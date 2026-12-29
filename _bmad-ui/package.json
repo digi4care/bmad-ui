@@ -46,7 +46,7 @@
     "fallow": "3.56.0",
     "fast-check": "^4.11.0",
     "tailwindcss": "4.3.5",
-    "testcontainers": "12.2.2",
+    "testcontainers": "12.2.3",
     "typescript": "7.0.2",
     "vite": "catalog:",
     "vitest": "catalog:",
